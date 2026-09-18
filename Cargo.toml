@@ -1,0 +1,40 @@
+[package]
+name = "lua-gui"
+version = "0.1.0"
+edition = "2024"
+description = "Lightweight cross-platform GUI engine with Lua scripting and Rust core"
+
+[dependencies]
+# Lua runtime
+mlua = { version = "0.12.1", features = ["luau", "vendored", "serialize", "send"] }
+
+# Layout Engine (Flexbox / Grid)
+taffy = "0.14.0"
+
+# Serialization & Data exchange
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# Async / Threading / Sync
+parking_lot = "0.12"
+thiserror = "2.0"
+log = "0.4"
+env_logger = "0.11"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62.2"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Controls",
+]
+
+[[bin]]
+name = "designer"
+path = "src/bin/designer.rs"
+
+[[example]]
+name = "basic"
+path = "examples/basic.rs"
