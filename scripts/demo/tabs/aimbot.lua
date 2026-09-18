@@ -1,4 +1,6 @@
 -- crates/lua-gui/scripts/demo/tabs/aimbot.lua
+-- Вкладка Aimbot / Combat в графитово-коралловом стиле
+
 local AimbotTab = {}
 
 function AimbotTab.render(state)
@@ -7,11 +9,18 @@ function AimbotTab.render(state)
         flex_direction = "Column",
         gap = 8.0,
         children = {
-            ui.Text {
-                id = "sec_aim_title",
-                text = "TARGETING & COMBAT",
-                font_size = 11.0,
-                color = { r = 0.3, g = 0.75, b = 1.0, a = 1.0 }
+            -- Заголовок секции
+            ui.Container {
+                id = "sec_aim_hdr",
+                flex_direction = "Row",
+                gap = 6.0,
+                children = {
+                    ui.Text {
+                        id = "sec_aim_title",
+                        class = "section-title",
+                        text = "TARGETING & COMBAT CONFIG"
+                    }
+                }
             },
 
             ui.Checkbox {
@@ -22,10 +31,24 @@ function AimbotTab.render(state)
             },
 
             ui.Checkbox {
+                id = "chk_aim_silent",
+                label = "Silent Aim (Direct Angle Injection)",
+                checked = state.aim_silent,
+                on_change = "toggle_aim_silent"
+            },
+
+            ui.Checkbox {
                 id = "chk_aim_fov",
-                label = "Draw FOV Circle",
+                label = "Draw FOV Targeting Ring",
                 checked = state.aim_draw_fov,
                 on_change = "toggle_aim_fov"
+            },
+
+            ui.Checkbox {
+                id = "chk_aim_visible",
+                label = "Visible Check (Raycast / LineOfSight)",
+                checked = state.aim_visible_only,
+                on_change = "toggle_aim_visible"
             },
 
             ui.Slider {
@@ -39,17 +62,26 @@ function AimbotTab.render(state)
 
             ui.Slider {
                 id = "sld_aim_smooth",
-                label = "Smooth Factor",
+                label = "Aim Smoothing Factor",
                 min = 1.0,
                 max = 20.0,
                 value = state.aim_smooth,
                 on_change = "change_aim_smooth"
             },
 
+            ui.Slider {
+                id = "sld_aim_rcs",
+                label = "Recoil Control System (RCS %)",
+                min = 0.0,
+                max = 100.0,
+                value = state.aim_rcs,
+                on_change = "change_aim_rcs"
+            },
+
             ui.Button {
                 id = "btn_calibrate_recoil",
                 class = "btn-primary",
-                label = "Auto-Calibrate Recoil Compensation",
+                label = "Auto-Calibrate Weapon Recoil Compensation",
                 on_click = "calibrate_recoil"
             }
         }

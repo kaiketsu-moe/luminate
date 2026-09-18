@@ -194,8 +194,8 @@ impl Win32GdiRenderer {
                         cfg.width,
                         cfg.height,
                         6.0,
-                        Some(&Color::rgba(0.13, 0.14, 0.17, 1.0)),
-                        Some(&Color::rgba(0.40, 0.45, 0.55, 1.0)),
+                        Some(&Color::rgba(0.09, 0.095, 0.11, 1.0)),
+                        Some(&Color::rgba(0.24, 0.25, 0.30, 1.0)),
                         1.5,
                     );
                     if let Some(title) = &cfg.title {
@@ -212,7 +212,7 @@ impl Win32GdiRenderer {
                             &header_rect,
                             None,
                             13.0,
-                            &Color::rgba(0.3, 0.8, 1.0, 1.0),
+                            &Color::rgba(0.95, 0.50, 0.58, 1.0),
                             None,
                             false,
                             true,
@@ -298,9 +298,9 @@ impl Win32GdiRenderer {
                     let box_size = 18.0;
                     let box_top = top + (height - box_size) / 2.0;
                     let check_color = if *checked {
-                        Color::rgba(0.20, 0.80, 0.50, 1.0)
+                        Color::rgba(0.94, 0.44, 0.52, 1.0)
                     } else {
-                        Color::rgba(0.25, 0.27, 0.32, 1.0)
+                        Color::rgba(0.13, 0.14, 0.16, 1.0)
                     };
                     Self::render_box(
                         hdc,
@@ -310,7 +310,7 @@ impl Win32GdiRenderer {
                         box_size,
                         3.0,
                         Some(&check_color),
-                        Some(&Color::rgba(0.4, 0.45, 0.55, 1.0)),
+                        Some(&Color::rgba(0.24, 0.25, 0.29, 1.0)),
                         1.0,
                     );
 
@@ -369,7 +369,7 @@ impl Win32GdiRenderer {
                         &label_rect,
                         node.style.font_family.as_deref(),
                         11.0,
-                        &Color::rgba(0.85, 0.85, 0.88, 1.0),
+                        &Color::rgba(0.85, 0.86, 0.89, 1.0),
                         None,
                         false,
                         false,
@@ -384,8 +384,8 @@ impl Win32GdiRenderer {
                         width,
                         track_height,
                         4.0,
-                        Some(&Color::rgba(0.18, 0.20, 0.24, 1.0)),
-                        Some(&Color::rgba(0.3, 0.35, 0.45, 1.0)),
+                        Some(&Color::rgba(0.12, 0.13, 0.15, 1.0)),
+                        Some(&Color::rgba(0.20, 0.21, 0.25, 1.0)),
                         1.0,
                     );
 
@@ -398,7 +398,7 @@ impl Win32GdiRenderer {
                         fill_w,
                         track_height,
                         4.0,
-                        Some(&Color::rgba(0.25, 0.55, 0.95, 1.0)),
+                        Some(&Color::rgba(0.94, 0.44, 0.52, 1.0)),
                         None,
                         0.0,
                     );
@@ -450,8 +450,8 @@ impl Win32GdiRenderer {
                         width,
                         22.0,
                         3.0,
-                        Some(&Color::rgba(0.18, 0.22, 0.28, 1.0)),
-                        Some(&Color::rgba(0.3, 0.35, 0.45, 1.0)),
+                        Some(&Color::rgba(0.14, 0.15, 0.17, 1.0)),
+                        Some(&Color::rgba(0.22, 0.23, 0.27, 1.0)),
                         1.0,
                     );
 
@@ -469,7 +469,7 @@ impl Win32GdiRenderer {
                             &cell_rect,
                             None,
                             11.0,
-                            &Color::rgba(0.3, 0.8, 1.0, 1.0),
+                            &Color::rgba(0.95, 0.50, 0.58, 1.0),
                             None,
                             true,
                             true,
@@ -479,9 +479,9 @@ impl Win32GdiRenderer {
 
                     for (row_idx, row) in rows.iter().enumerate() {
                         let bg = if row_idx % 2 == 0 {
-                            Color::rgba(0.14, 0.15, 0.18, 1.0)
+                            Color::rgba(0.11, 0.115, 0.13, 1.0)
                         } else {
-                            Color::rgba(0.12, 0.13, 0.15, 1.0)
+                            Color::rgba(0.09, 0.095, 0.11, 1.0)
                         };
                         Self::render_box(hdc, left, curr_y, width, 20.0, 0.0, Some(&bg), None, 0.0);
 

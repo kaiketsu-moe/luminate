@@ -40,7 +40,7 @@ impl CustomRenderHandler for FpsBadgeRenderer {
         let hdc = HDC(hdc_raw as *mut core::ffi::c_void);
         let fps = payload["fps"].as_i64().unwrap_or(60);
         let ping = payload["ping"].as_i64().unwrap_or(15);
-        let text = format!("[Rust Custom Plugin] Engine: {} FPS | Ping: {} ms", fps, ping);
+        let text = format!("[Plugin] Core: {} FPS | Latency: {} ms", fps, ping);
 
         let rect = RECT {
             left: layout.x as i32,
@@ -50,12 +50,12 @@ impl CustomRenderHandler for FpsBadgeRenderer {
         };
 
         unsafe {
-            let brush = CreateSolidBrush(COLORREF(0x002A2015));
+            let brush = CreateSolidBrush(COLORREF(0x00181714));
             FillRect(hdc, &rect, brush);
             let _ = DeleteObject(HGDIOBJ(brush.0));
 
             SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, COLORREF(0x0060FF30));
+            SetTextColor(hdc, COLORREF(0x008571F0)); // Soft Coral Pink (#f07185 in 0x00BBGGRR)
             let mut wide_text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
             let mut draw_rect = rect;
             let len = wide_text.len();
@@ -456,7 +456,7 @@ unsafe extern "system" fn demo_wnd_proc(
                         let mem_bmp = CreateCompatibleBitmap(hdc, width, height);
                         let old_bmp = SelectObject(mem_dc, HGDIOBJ(mem_bmp.0));
 
-                        let brush = CreateSolidBrush(COLORREF(0x00121212));
+                        let brush = CreateSolidBrush(COLORREF(0x00161413)); // Graphite Canvas (0x00BBGGRR)
                         FillRect(mem_dc, &client_rect, brush);
                         let _ = DeleteObject(HGDIOBJ(brush.0));
 

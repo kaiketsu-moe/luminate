@@ -46,7 +46,7 @@ unsafe extern "system" fn designer_wnd_proc(
                 let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
 
                 // Фон рабочего пространства (Canvas)
-                let brush = unsafe { CreateSolidBrush(COLORREF(0x001A1A1A)) };
+                let brush = unsafe { CreateSolidBrush(COLORREF(0x00161413)) };
                 let mut client_rect = RECT::default();
                 unsafe {
                     let _ = GetClientRect(hwnd, &mut client_rect);

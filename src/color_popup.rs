@@ -25,8 +25,8 @@ impl Win32GdiRenderer {
             panel_w,
             panel_h,
             6.0,
-            Some(&Color::rgba(0.13, 0.14, 0.17, 1.0)),
-            Some(&Color::rgba(0.40, 0.45, 0.55, 1.0)),
+            Some(&Color::rgba(0.09, 0.095, 0.11, 1.0)),
+            Some(&Color::rgba(0.24, 0.25, 0.30, 1.0)),
             1.5,
         );
 
@@ -61,7 +61,7 @@ impl Win32GdiRenderer {
                 }
             }
         }
-        Self::render_box(hdc, sv_x, sv_y, sv_w, sv_h, 3.0, None, Some(&Color::rgba(0.4, 0.4, 0.4, 1.0)), 1.0);
+        Self::render_box(hdc, sv_x, sv_y, sv_w, sv_h, 3.0, None, Some(&Color::rgba(0.24, 0.25, 0.30, 1.0)), 1.0);
 
         // Маркер точки на SV-карте
         let marker_x = sv_x + s * sv_w;
@@ -92,7 +92,7 @@ impl Win32GdiRenderer {
                 let _ = DeleteObject(HGDIOBJ(brush.0));
             }
         }
-        Self::render_box(hdc, hue_x, hue_y, hue_w, hue_h, 3.0, None, Some(&Color::rgba(0.4, 0.4, 0.4, 1.0)), 1.0);
+        Self::render_box(hdc, hue_x, hue_y, hue_w, hue_h, 3.0, None, Some(&Color::rgba(0.24, 0.25, 0.30, 1.0)), 1.0);
 
         // Маркер текущего Hue
         let hue_marker_y = hue_y + (h / 360.0) * hue_h;
@@ -117,7 +117,7 @@ impl Win32GdiRenderer {
             &rgb_rect,
             None,
             12.0,
-            &Color::rgba(0.95, 0.95, 0.95, 1.0),
+            &Color::rgba(0.92, 0.92, 0.94, 1.0),
             None,
             false,
             false,
@@ -138,7 +138,7 @@ impl Win32GdiRenderer {
             &hsv_rect,
             None,
             12.0,
-            &Color::rgba(0.75, 0.80, 0.88, 1.0),
+            &Color::rgba(0.60, 0.62, 0.68, 1.0),
             None,
             false,
             false,
@@ -154,8 +154,8 @@ impl Win32GdiRenderer {
             panel_w - 24.0,
             hex_box_h,
             4.0,
-            Some(&Color::rgba(0.18, 0.20, 0.24, 1.0)),
-            Some(&Color::rgba(0.35, 0.40, 0.50, 1.0)),
+            Some(&Color::rgba(0.12, 0.13, 0.15, 1.0)),
+            Some(&Color::rgba(0.24, 0.25, 0.30, 1.0)),
             1.0,
         );
 
@@ -173,7 +173,7 @@ impl Win32GdiRenderer {
             &hex_rect,
             None,
             12.0,
-            &Color::rgba(0.3, 0.85, 1.0, 1.0),
+            &Color::rgba(0.95, 0.50, 0.58, 1.0),
             None,
             false,
             false,
