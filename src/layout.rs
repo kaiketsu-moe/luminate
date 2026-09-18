@@ -50,15 +50,40 @@ impl LayoutEngine {
             FlexDirection::Column => taffy::style::FlexDirection::Column,
         };
 
-        let width = style.width.map(length).unwrap_or(auto());
-        let height = match (style.height, kind) {
-            (Some(h), _) => length(h),
-            (None, ElementKind::Text { font_size, .. }) => length(*font_size * 1.2),
-            (None, ElementKind::Button { .. }) => length(32.0),
+        let width = match (style.width, kind) {
+            (Some(w), _) => length(w),
+            (None, ElementKind::Text { text, font_size, .. }) => {
+                let estimated_width = (text.len() as f32 * font_size * 0.65).max(12.0);
+                length(estimated_width)
+            }
+            (None, ElementKind::Button { label, .. }) => {
+                let estimated_width = (label.len() as f32 * 14.0 * 0.7 + 16.0).max(24.0);
+                length(estimated_width)
+            }
+            (None, ElementKind::Checkbox { label, .. }) => {
+                let estimated_width = (label.len() as f32 * 13.0 * 0.65 + 32.0).max(40.0);
+                length(estimated_width)
+            }
+            (None, ElementKind::Slider { .. }) => length(220.0),
+            (None, ElementKind::ColorPicker { .. }) => length(180.0),
+            (None, ElementKind::Popup(cfg)) => length(cfg.width),
+            (None, ElementKind::Table { .. }) => auto(),
             (None, _) => auto(),
         };
 
-        Style {
+        let height = match (style.height, kind) {
+            (Some(h), _) => length(h),
+            (None, ElementKind::Text { font_size, .. }) => length(*font_size * 1.5),
+            (None, ElementKind::Button { .. }) => length(24.0),
+            (None, ElementKind::Checkbox { .. }) => length(24.0),
+            (None, ElementKind::Slider { .. }) => length(28.0),
+            (None, ElementKind::ColorPicker { .. }) => length(24.0),
+            (None, ElementKind::Popup(cfg)) => length(cfg.height),
+            (None, ElementKind::Table { rows, .. }) => length((rows.len() as f32 * 22.0 + 26.0).max(40.0)),
+            (None, _) => auto(),
+        };
+
+        let mut style_res = Style {
             size: Size { width, height },
             flex_direction: flex_dir,
             padding: Rect {
@@ -78,13 +103,34 @@ impl LayoutEngine {
                 height: length(style.gap),
             },
             ..Default::default()
+        };
+
+        if style.x.is_some() || style.y.is_some() {
+            style_res.position = Position::Absolute;
+            if let Some(x) = style.x {
+                style_res.inset.left = length(x);
+            }
+            if let Some(y) = style.y {
+                style_res.inset.top = length(y);
+            }
         }
+
+        style_res
     }
 
     fn collect_layouts(&mut self, node: &UiNode, taffy_id: NodeId, parent_x: f32, parent_y: f32) {
         if let Ok(layout) = self.taffy.layout(taffy_id) {
-            let abs_x = parent_x + layout.location.x;
-            let abs_y = parent_y + layout.location.y;
+            let abs_x = if let Some(explicit_x) = node.style.x {
+                explicit_x
+            } else {
+                parent_x + layout.location.x
+            };
+
+            let abs_y = if let Some(explicit_y) = node.style.y {
+                explicit_y
+            } else {
+                parent_y + layout.location.y
+            };
 
             self.layouts.insert(
                 node.id.clone(),

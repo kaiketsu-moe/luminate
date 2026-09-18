@@ -26,9 +26,11 @@ version = "0.62.2"
 features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Controls",
+    "Win32_UI_Input_KeyboardAndMouse",
 ]
 
 [[bin]]
@@ -38,3 +40,7 @@ path = "src/bin/designer.rs"
 [[example]]
 name = "basic"
 path = "examples/basic.rs"
+
+[[example]]
+name = "demo_menu"
+path = "examples/demo_menu.rs"
