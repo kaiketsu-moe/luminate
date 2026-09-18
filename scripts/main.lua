@@ -54,6 +54,16 @@ state = {
     cfg_streamproof = false,
     cfg_watermark = true,
     cfg_antiscreenshot = true,
+
+    -- Новые виджеты состояние
+    cfg_preset_idx = 1,
+    cfg_combo_open = false,
+    cfg_profile_name = "GraphitePro",
+    cfg_tickrate = 128,
+    cfg_mode = "legit",
+    cfg_list_idx = 1,
+    tree_esp_open = true,
+    tree_aim_open = false,
 }
 
 -- Перемещение основного меню
@@ -107,8 +117,8 @@ function render(props)
                 class = "window",
                 x = state.menu_x,
                 y = state.menu_y,
-                width = 580.0,
-                height = 490.0,
+                width = 620.0,
+                height = 540.0,
                 children = {
                     -- Шапка меню с перетаскиванием
                     ui.Container {
@@ -129,14 +139,14 @@ function render(props)
                                     ui.Text {
                                         id = "app_sub",
                                         class = "subtitle",
-                                        text = "v2.4.0 • GRAPHITE & CORAL"
+                                        text = "v2.5.0 • GRAPHITE & CORAL"
                                     }
                                 }
                             }
                         }
                     },
 
-                    -- Навигация по вкладкам (минималистичные графитово-коралловые кнопки)
+                    -- Навигация по вкладкам
                     ui.Container {
                         id = "tab_navigation",
                         flex_direction = "Row",
@@ -162,30 +172,38 @@ function render(props)
                             },
                             ui.Button {
                                 id = "btn_tab_settings",
-                                label = "Settings",
+                                label = "Settings & Widgets",
                                 bg = tab_style("settings"),
                                 on_click = "set_tab_settings"
                             }
                         }
                     },
 
-                    -- Основная область контента
+                    -- Активный контент таба
                     ui.Container {
-                        id = "tab_content_area",
+                        id = "active_tab_container",
                         class = "card",
-                        children = { content_view }
+                        width = 588.0,
+                        children = {
+                            content_view
+                        }
                     },
 
-                    -- Футер со статусной строкой
+                    -- Нижний колонтитул (Footer)
                     ui.Container {
                         id = "footer_bar",
                         flex_direction = "Row",
                         gap = 12.0,
                         children = {
                             ui.Text {
-                                id = "status_mode",
-                                class = "text-muted",
-                                text = "Ride Magic Engine | Minimalist Graphite & Coral | Toggle: [INSERT]"
+                                id = "ft_status",
+                                text = "Status: Hook Injected & Ready",
+                                color = { r = 0.529, g = 0.827, b = 0.478, a = 1.0 }
+                            },
+                            ui.Custom {
+                                id = "fps_meter_badge",
+                                type_name = "fps_meter",
+                                payload = { fps = state.fps, ping = state.ping }
                             }
                         }
                     }
@@ -240,8 +258,63 @@ end
 
 function change_esp_color(payload)
     if payload and payload.r and payload.g and payload.b then
-        state.esp_color = { r = payload.r, g = payload.g, b = payload.b, a = payload.a or 1.0 }
+        state.esp_color = { r = payload.r, g = payload.r, b = payload.b, a = payload.a or 1.0 }
     end
+end
+
+-- Обработчики новых элементов
+function toggle_combo_preset()
+    state.cfg_combo_open = not state.cfg_combo_open
+end
+
+function select_combo_preset(idx)
+    state.cfg_preset_idx = idx
+    state.cfg_combo_open = false
+end
+
+function change_profile_name(val)
+    state.cfg_profile_name = val
+end
+
+function change_tickrate(val)
+    state.cfg_tickrate = val
+end
+
+function set_mode_legit()
+    state.cfg_mode = "legit"
+end
+
+function set_mode_rage()
+    state.cfg_mode = "rage"
+end
+
+function select_list_cfg(idx)
+    state.cfg_list_idx = idx
+end
+
+function toggle_tree_node(node_id)
+    if node_id == "cat_esp" then
+        state.tree_esp_open = not state.tree_esp_open
+    elseif node_id == "cat_aim" then
+        state.tree_aim_open = not state.tree_aim_open
+    end
+end
+
+-- Управление указателем из скриптов
+function set_ptr_hand()
+    engine.set_pointer("hand")
+end
+
+function set_ptr_wait()
+    engine.set_pointer("wait")
+end
+
+function set_ptr_crosshair()
+    engine.set_pointer("crosshair")
+end
+
+function reset_ptr()
+    engine.reset_pointer()
 end
 
 -- Дополнительные системные действия
@@ -251,11 +324,11 @@ function calibrate_recoil()
 end
 
 function save_config()
-    print("[Lua] Preset 'Coral.cfg' saved successfully.")
+    print("[Lua] Preset saved successfully.")
 end
 
 function load_config()
-    print("[Lua] Preset 'Coral.cfg' loaded successfully.")
+    print("[Lua] Preset loaded successfully.")
 end
 
 function unload_cheat()

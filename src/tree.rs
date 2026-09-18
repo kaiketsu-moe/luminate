@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use crate::pointer::PointerShape;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Color {
@@ -115,6 +116,7 @@ pub struct NodeStyle {
     pub border_radius: f32,
     pub font_family: Option<String>,
     pub text_stroke: Option<TextStroke>,
+    pub cursor: Option<PointerShape>,
 }
 
 impl Default for NodeStyle {
@@ -134,6 +136,7 @@ impl Default for NodeStyle {
             border_radius: 0.0,
             font_family: None,
             text_stroke: None,
+            cursor: None,
         }
     }
 }
@@ -178,6 +181,17 @@ impl Default for PopupConfig {
             on_move: None,
         }
     }
+}
+
+/// Элемент дерева TreeView
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TreeNodeItem {
+    pub id: String,
+    pub label: String,
+    pub icon: Option<String>,
+    pub is_expanded: bool,
+    pub is_selected: bool,
+    pub children: Vec<TreeNodeItem>,
 }
 
 #[derive(Clone)]
@@ -227,6 +241,62 @@ pub enum ElementKind {
         type_name: String,
         payload: serde_json::Value,
         renderer: Option<Arc<dyn CustomRenderHandler>>,
+    },
+
+    // --- Новые ImGui элементы ---
+    ComboBox {
+        label: String,
+        items: Vec<String>,
+        selected_index: usize,
+        is_open: bool,
+        on_select: Option<String>,
+        on_toggle: Option<String>,
+    },
+    SelectableList {
+        items: Vec<String>,
+        selected_index: Option<usize>,
+        on_select: Option<String>,
+    },
+    ListBox {
+        label: String,
+        items: Vec<String>,
+        selected_index: Option<usize>,
+        visible_items: usize,
+        on_select: Option<String>,
+    },
+    Tooltip {
+        text: String,
+        is_visible: bool,
+    },
+    TreeView {
+        items: Vec<TreeNodeItem>,
+        on_toggle: Option<String>,
+        on_select: Option<String>,
+    },
+    InputText {
+        label: String,
+        value: String,
+        placeholder: String,
+        is_focused: bool,
+        on_change: Option<String>,
+    },
+    InputNumber {
+        label: String,
+        value: f64,
+        step: f64,
+        min: Option<f64>,
+        max: Option<f64>,
+        format: String,
+        on_change: Option<String>,
+    },
+    RadioButton {
+        label: String,
+        selected: bool,
+        group: Option<String>,
+        on_select: Option<String>,
+    },
+    Separator {
+        label: Option<String>,
     },
 }
 

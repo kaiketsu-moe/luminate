@@ -1,4 +1,6 @@
-use lua_gui::{AssetManager, ComputedLayout, LayoutEngine, ScriptEngine, UiNode, Win32GdiRenderer};
+use lua_gui::{
+    AssetManager, ComputedLayout, LayoutEngine, PointerShape, ScriptEngine, UiNode, Win32GdiRenderer,
+};
 use parking_lot::Mutex;
 use serde_json::json;
 use std::collections::HashMap;
@@ -16,10 +18,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetWindowLongPtrW,
-    PeekMessageW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetCursorPos, GetWindowLongPtrW,
+    GetWindowRect, PeekMessageW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE,
-    SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WM_SETCURSOR, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 struct DesignerShared {
@@ -30,6 +32,58 @@ struct DesignerShared {
     running: AtomicBool,
 }
 
+fn hit_test_cursor(
+    node: &UiNode,
+    layouts: &HashMap<String, ComputedLayout>,
+    mx: f32,
+    my: f32,
+) -> Option<PointerShape> {
+    if let Some(layout) = layouts.get(&node.id) {
+        let inside = mx >= layout.x
+            && mx <= (layout.x + layout.width)
+            && my >= layout.y
+            && my <= (layout.y + layout.height);
+
+        if inside {
+            for child in &node.children {
+                if let Some(shape) = hit_test_cursor(child, layouts, mx, my) {
+                    return Some(shape);
+                }
+            }
+
+            if let Some(explicit) = node.style.cursor {
+                return Some(explicit);
+            }
+
+            match &node.kind {
+                lua_gui::ElementKind::Button { .. }
+                | lua_gui::ElementKind::Checkbox { .. }
+                | lua_gui::ElementKind::RadioButton { .. }
+                | lua_gui::ElementKind::Slider { .. }
+                | lua_gui::ElementKind::ColorPicker { .. }
+                | lua_gui::ElementKind::ComboBox { .. }
+                | lua_gui::ElementKind::SelectableList { .. }
+                | lua_gui::ElementKind::ListBox { .. }
+                | lua_gui::ElementKind::TreeView { .. } => {
+                    return Some(PointerShape::Hand);
+                }
+                lua_gui::ElementKind::InputText { .. } => {
+                    return Some(PointerShape::Text);
+                }
+                lua_gui::ElementKind::InputNumber { .. } => {
+                    return Some(PointerShape::Hand);
+                }
+                _ => {}
+            }
+
+            if node.draggable {
+                return Some(PointerShape::SizeAll);
+            }
+        }
+    }
+    None
+}
+
 unsafe extern "system" fn designer_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -38,6 +92,35 @@ unsafe extern "system" fn designer_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        WM_SETCURSOR => {
+            let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const DesignerShared;
+            if !state_ptr.is_null() {
+                let shared = unsafe { &*state_ptr };
+                let mut pt = windows::Win32::Foundation::POINT::default();
+                let mut wnd_rect = RECT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut pt);
+                    let _ = GetWindowRect(hwnd, &mut wnd_rect);
+                }
+
+                // Координаты относительно окна
+                let mx = (pt.x - wnd_rect.left) as f32;
+                let my = (pt.y - wnd_rect.top) as f32;
+
+                let tree_lock = shared.tree.lock();
+                let layouts_lock = shared.layouts.lock();
+
+                let cursor_shape = if let Some(tree) = &*tree_lock {
+                    hit_test_cursor(tree, &layouts_lock, mx, my).unwrap_or(PointerShape::Default)
+                } else {
+                    PointerShape::Default
+                };
+
+                lua_gui::pointer::win32::apply_win32_cursor(cursor_shape);
+                return LRESULT(1);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_PAINT => {
             let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const DesignerShared;
             if !state_ptr.is_null() {
@@ -204,8 +287,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
-            let _ = script_engine.trigger_event("on_tick", &json!({}));
-
             let mut client_rect = RECT::default();
             unsafe {
                 let _ = GetClientRect(hwnd_local, &mut client_rect);
@@ -223,13 +304,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
-            thread::sleep(Duration::from_millis(33));
+            thread::sleep(Duration::from_millis(16));
         }
     });
 
     let mut msg = MSG::default();
-    unsafe {
-        while shared.running.load(Ordering::Relaxed) {
+    while shared.running.load(Ordering::Relaxed) {
+        unsafe {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == windows::Win32::UI::WindowsAndMessaging::WM_QUIT {
                     shared.running.store(false, Ordering::Relaxed);
@@ -238,8 +319,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            thread::sleep(Duration::from_millis(16));
         }
+        thread::sleep(Duration::from_millis(5));
     }
 
     Ok(())

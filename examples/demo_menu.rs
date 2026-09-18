@@ -1,6 +1,6 @@
 use lua_gui::{
     AssetManager, Color, ComputedLayout, CustomElementRegistry, CustomRenderHandler, ElementKind,
-    LayoutEngine, NodeStyle, ScriptEngine, UiNode, Win32GdiRenderer,
+    LayoutEngine, NodeStyle, PointerShape, ScriptEngine, UiNode, Win32GdiRenderer,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -20,10 +20,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowLongPtrW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW,
+    GetWindowLongPtrW, GetWindowRect, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, SW_SHOW,
-    WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR,
     WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
@@ -73,7 +73,7 @@ impl CustomRenderHandler for FpsBadgeRenderer {
 
 enum ActiveDrag {
     Window,
-    GenericPopup { on_move_event: String }, // Универсальное перемещение ЛЮБОГО popup
+    GenericPopup { on_move_event: String },
     Slider { node_id: String, on_change: String, min: f32, max: f32 },
     ColorPickerSV { on_change: String, h: f32, sv_x: f32, sv_y: f32, sv_w: f32, sv_h: f32 },
     ColorPickerHue { on_change: String, s: f32, v: f32, hue_y: f32, hue_h: f32 },
@@ -103,10 +103,18 @@ enum ClickAction {
     ColorPickerSVStart { on_change: String, h: f32, sv_x: f32, sv_y: f32, sv_w: f32, sv_h: f32, s: f32, v: f32 },
     ColorPickerHueStart { on_change: String, s: f32, v: f32, hue_y: f32, hue_h: f32, h: f32 },
     PopupDragStart { on_move: String },
+    ComboBoxToggle { on_toggle: String },
+    ComboBoxItemSelect { on_select: String, index: usize },
+    SelectableItemSelect { on_select: String, index: usize },
+    ListBoxItemSelect { on_select: String, index: usize },
+    InputNumberStep { on_change: String, new_val: f64 },
+    InputTextFocus { on_change: Option<String> },
+    RadioButtonSelect { on_select: String },
+    TreeViewToggle { on_toggle: String, node_id: String },
     DraggableWindow,
 }
 
-// ЕДИНЫЙ HIT-TESTING: сначала опрашиваются popup (наивысший z-index), затем обычные ноды
+// ЕДИНЫЙ HIT-TESTING: сначала опрашиваются открытые popup и dropdown (наивысший z-index), затем ноды
 fn hit_test(
     root: &UiNode,
     layouts: &HashMap<String, ComputedLayout>,
@@ -178,6 +186,23 @@ fn hit_test_popups(
                     }
                 }
             }
+            ElementKind::ComboBox { items, is_open: true, on_select: Some(sel_fn), .. } => {
+                let px = layout.x;
+                let py = layout.y + layout.height + 2.0;
+                let pw = layout.width;
+                let item_h = 24.0;
+                let ph = (items.len() as f32 * item_h + 4.0).max(item_h + 4.0);
+
+                if mx >= px && mx <= px + pw && my >= py && my <= py + ph {
+                    let clicked_idx = ((my - py - 2.0) / item_h).floor() as usize;
+                    if clicked_idx < items.len() {
+                        return Some(ClickAction::ComboBoxItemSelect {
+                            on_select: sel_fn.clone(),
+                            index: clicked_idx + 1, // Lua 1-based indexing
+                        });
+                    }
+                }
+            }
             ElementKind::Popup(cfg) if cfg.is_open => {
                 let px = cfg.x.unwrap_or(layout.x);
                 let py = cfg.y.unwrap_or(layout.y + layout.height + 4.0);
@@ -227,6 +252,9 @@ fn hit_test_node(
                 ElementKind::Checkbox { on_change: Some(handler), .. } => {
                     return Some(ClickAction::ToggleCheckbox(handler.clone()));
                 }
+                ElementKind::RadioButton { on_select: Some(handler), .. } => {
+                    return Some(ClickAction::RadioButtonSelect { on_select: handler.clone() });
+                }
                 ElementKind::Slider { min, max, on_change: Some(handler), .. } => {
                     let ratio = ((mx - layout.x) / layout.width.max(1.0)).clamp(0.0, 1.0);
                     let val = min + ratio * (max - min);
@@ -241,11 +269,136 @@ fn hit_test_node(
                 ElementKind::ColorPicker { on_toggle: Some(handler), .. } => {
                     return Some(ClickAction::ColorPickerToggle(handler.clone()));
                 }
+                ElementKind::ComboBox { on_toggle: Some(handler), .. } => {
+                    return Some(ClickAction::ComboBoxToggle { on_toggle: handler.clone() });
+                }
+                ElementKind::SelectableList { items, on_select: Some(handler), .. } => {
+                    let item_h = 22.0;
+                    let clicked_idx = ((my - layout.y) / item_h).floor() as usize;
+                    if clicked_idx < items.len() {
+                        return Some(ClickAction::SelectableItemSelect {
+                            on_select: handler.clone(),
+                            index: clicked_idx + 1,
+                        });
+                    }
+                }
+                ElementKind::ListBox { items, visible_items, on_select: Some(handler), .. } => {
+                    let box_top = layout.y + 18.0;
+                    let item_h = 22.0;
+                    if my >= box_top && my <= box_top + *visible_items as f32 * item_h {
+                        let clicked_idx = ((my - box_top) / item_h).floor() as usize;
+                        if clicked_idx < items.len() && clicked_idx < *visible_items {
+                            return Some(ClickAction::ListBoxItemSelect {
+                                on_select: handler.clone(),
+                                index: clicked_idx + 1,
+                            });
+                        }
+                    }
+                }
+                ElementKind::InputNumber { value, step, min, max, on_change: Some(handler), .. } => {
+                    let btn_w = 20.0;
+                    let right = layout.x + layout.width;
+                    if mx >= right - btn_w * 2.0 && mx <= right - btn_w {
+                        let mut new_v = value - step;
+                        if let Some(m) = min { new_v = new_v.max(*m); }
+                        return Some(ClickAction::InputNumberStep { on_change: handler.clone(), new_val: new_v });
+                    } else if mx >= right - btn_w && mx <= right {
+                        let mut new_v = value + step;
+                        if let Some(m) = max { new_v = new_v.min(*m); }
+                        return Some(ClickAction::InputNumberStep { on_change: handler.clone(), new_val: new_v });
+                    }
+                }
+                ElementKind::InputText { on_change, .. } => {
+                    return Some(ClickAction::InputTextFocus { on_change: on_change.clone() });
+                }
+                ElementKind::TreeView { items, on_toggle: Some(handler), .. } => {
+                    let mut curr_y = layout.y;
+                    if let Some(node_id) = hit_test_tree_view(items, layout.x, &mut curr_y, layout.width, mx, my) {
+                        return Some(ClickAction::TreeViewToggle { on_toggle: handler.clone(), node_id });
+                    }
+                }
                 _ => {}
             }
 
             if node.draggable {
                 return Some(ClickAction::DraggableWindow);
+            }
+        }
+    }
+    None
+}
+
+fn hit_test_tree_view(
+    items: &[lua_gui::TreeNodeItem],
+    _base_x: f32,
+    curr_y: &mut f32,
+    _width: f32,
+    _mx: f32,
+    my: f32,
+) -> Option<String> {
+    let item_h = 22.0;
+    for item in items {
+        let iy = *curr_y;
+        if my >= iy && my <= iy + item_h {
+            return Some(item.id.clone());
+        }
+        *curr_y += item_h;
+        if item.is_expanded && !item.children.is_empty() {
+            if let Some(id) = hit_test_tree_view(&item.children, _base_x, curr_y, _width, _mx, my) {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+// Определение формы курсора мыши над деревом
+fn hit_test_cursor(
+    node: &UiNode,
+    layouts: &HashMap<String, ComputedLayout>,
+    mx: f32,
+    my: f32,
+) -> Option<PointerShape> {
+    if let Some(layout) = layouts.get(&node.id) {
+        let inside = mx >= layout.x
+            && mx <= (layout.x + layout.width)
+            && my >= layout.y
+            && my <= (layout.y + layout.height);
+
+        if inside {
+            for child in &node.children {
+                if let Some(shape) = hit_test_cursor(child, layouts, mx, my) {
+                    return Some(shape);
+                }
+            }
+
+            if let Some(explicit) = node.style.cursor {
+                return Some(explicit);
+            }
+
+            match &node.kind {
+                ElementKind::Button { .. }
+                | ElementKind::Checkbox { .. }
+                | ElementKind::RadioButton { .. }
+                | ElementKind::Slider { .. }
+                | ElementKind::ColorPicker { .. }
+                | ElementKind::ComboBox { .. }
+                | ElementKind::SelectableList { .. }
+                | ElementKind::ListBox { .. }
+                | ElementKind::TreeView { .. } => {
+                    return Some(PointerShape::Hand);
+                }
+                ElementKind::InputText { .. } => {
+                    return Some(PointerShape::Text);
+                }
+                ElementKind::InputNumber { .. } => {
+                    return Some(PointerShape::Hand);
+                }
+                _ => {}
+            }
+
+            if node.draggable {
+                return Some(PointerShape::SizeAll);
             }
         }
     }
@@ -260,6 +413,36 @@ unsafe extern "system" fn demo_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        WM_SETCURSOR => {
+            // Обработка WM_SETCURSOR: гарантирует, что курсор мыши
+            // всегда возвращается в дефолтное состояние или в нужный вид (Hand, Text, SizeAll и т.д.)
+            let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const DemoShared;
+            if !state_ptr.is_null() {
+                let shared = unsafe { &*state_ptr };
+                let mut pt = windows::Win32::Foundation::POINT::default();
+                let mut wnd_rect = RECT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut pt);
+                    let _ = GetWindowRect(hwnd, &mut wnd_rect);
+                }
+
+                let mx = (pt.x - wnd_rect.left) as f32;
+                let my = (pt.y - wnd_rect.top) as f32;
+
+                let tree_lock = shared.tree.lock();
+                let layouts_lock = shared.layouts.lock();
+
+                let cursor_shape = if let Some(tree) = &*tree_lock {
+                    hit_test_cursor(tree, &layouts_lock, mx, my).unwrap_or(PointerShape::Default)
+                } else {
+                    PointerShape::Default
+                };
+
+                lua_gui::pointer::win32::apply_win32_cursor(cursor_shape);
+                return LRESULT(1);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_LBUTTONDOWN => {
             let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const DemoShared;
             if !state_ptr.is_null() {
@@ -280,6 +463,48 @@ unsafe extern "system" fn demo_wnd_proc(
                         Some(ClickAction::ToggleCheckbox(handler)) => {
                             let engine = shared.script_engine.lock();
                             let _ = engine.trigger_event(&handler, &json!({}));
+                            unsafe { let _ = InvalidateRect(Some(hwnd), None, false); };
+                        }
+                        Some(ClickAction::RadioButtonSelect { on_select }) => {
+                            let engine = shared.script_engine.lock();
+                            let _ = engine.trigger_event(&on_select, &json!({}));
+                            unsafe { let _ = InvalidateRect(Some(hwnd), None, false); };
+                        }
+                        Some(ClickAction::ComboBoxToggle { on_toggle }) => {
+                            let engine = shared.script_engine.lock();
+                            let _ = engine.trigger_event(&on_toggle, &json!({}));
+                            unsafe { let _ = InvalidateRect(Some(hwnd), None, false); };
+                        }
+                        Some(ClickAction::ComboBoxItemSelect { on_select, index }) => {
+                            let engine = shared.script_engine.lock();
+                            let _ = engine.trigger_event(&on_select, &json!(index));
+                            unsafe { let _ = InvalidateRect(Some(hwnd), None, false); };
+                        }
+                        Some(ClickAction::SelectableItemSelect { on_select, index }) => {
+                            let engine = shared.script_engine.lock();
+                            let _ = engine.trigger_event(&on_select, &json!(index));
+                            unsafe { let _ = InvalidateRect(Some(hwnd), None, false); };
+                        }
+                        Some(ClickAction::ListBoxItemSelect { on_select, index }) => {
+                            let engine = shared.script_engine.lock();
+                            let _ = engine.trigger_event(&on_select, &json!(index));
+                            unsafe { let _ = InvalidateRect(Some(hwnd), None, false); };
+                        }
+                        Some(ClickAction::InputNumberStep { on_change, new_val }) => {
+                            let engine = shared.script_engine.lock();
+                            let _ = engine.trigger_event(&on_change, &json!(new_val));
+                            unsafe { let _ = InvalidateRect(Some(hwnd), None, false); };
+                        }
+                        Some(ClickAction::InputTextFocus { on_change }) => {
+                            if let Some(ch) = on_change {
+                                let engine = shared.script_engine.lock();
+                                let _ = engine.trigger_event(&ch, &json!("TypedText"));
+                                unsafe { let _ = InvalidateRect(Some(hwnd), None, false); };
+                            }
+                        }
+                        Some(ClickAction::TreeViewToggle { on_toggle, node_id }) => {
+                            let engine = shared.script_engine.lock();
+                            let _ = engine.trigger_event(&on_toggle, &json!(node_id));
                             unsafe { let _ = InvalidateRect(Some(hwnd), None, false); };
                         }
                         Some(ClickAction::ColorPickerToggle(handler)) => {
@@ -572,8 +797,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            820,
-            680,
+            860,
+            720,
             None,
             None,
             Some(HINSTANCE(hinstance.0)),

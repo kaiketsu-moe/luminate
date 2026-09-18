@@ -44,6 +44,17 @@ impl LayoutEngine {
         self.taffy.new_with_children(style, &child_ids)
     }
 
+    fn count_tree_visible_items(items: &[crate::tree::TreeNodeItem]) -> usize {
+        let mut count = 0;
+        for item in items {
+            count += 1;
+            if item.is_expanded && !item.children.is_empty() {
+                count += Self::count_tree_visible_items(&item.children);
+            }
+        }
+        count
+    }
+
     fn convert_style(&self, style: &NodeStyle, kind: &ElementKind) -> Style {
         let flex_dir = match style.flex_direction {
             FlexDirection::Row => taffy::style::FlexDirection::Row,
@@ -64,8 +75,29 @@ impl LayoutEngine {
                 let estimated_width = (label.len() as f32 * 13.0 * 0.65 + 32.0).max(40.0);
                 length(estimated_width)
             }
+            (None, ElementKind::RadioButton { label, .. }) => {
+                let estimated_width = (label.len() as f32 * 13.0 * 0.65 + 32.0).max(40.0);
+                length(estimated_width)
+            }
             (None, ElementKind::Slider { .. }) => length(220.0),
             (None, ElementKind::ColorPicker { .. }) => length(180.0),
+            (None, ElementKind::ComboBox { .. }) => length(220.0),
+            (None, ElementKind::SelectableList { items, .. }) => {
+                let max_len = items.iter().map(|s| s.len()).max().unwrap_or(10);
+                length((max_len as f32 * 9.0 + 24.0).max(140.0))
+            }
+            (None, ElementKind::ListBox { .. }) => length(220.0),
+            (None, ElementKind::InputText { .. }) => length(220.0),
+            (None, ElementKind::InputNumber { .. }) => length(220.0),
+            (None, ElementKind::Tooltip { text, .. }) => {
+                let w = (text.len() as f32 * 8.0 + 20.0).max(60.0);
+                length(w)
+            }
+            (None, ElementKind::TreeView { .. }) => length(240.0),
+            (None, ElementKind::Separator { label }) => {
+                let estimated_width = label.as_ref().map_or(120.0, |l| (l.len() as f32 * 11.0 * 0.7 + 24.0).max(120.0));
+                length(estimated_width)
+            }
             (None, ElementKind::Popup(cfg)) => length(cfg.width),
             (None, ElementKind::Table { .. }) => auto(),
             (None, _) => auto(),
@@ -74,10 +106,32 @@ impl LayoutEngine {
         let height = match (style.height, kind) {
             (Some(h), _) => length(h),
             (None, ElementKind::Text { font_size, .. }) => length(*font_size * 1.5),
-            (None, ElementKind::Button { .. }) => length(24.0),
+            (None, ElementKind::Button { .. }) => length(26.0),
             (None, ElementKind::Checkbox { .. }) => length(24.0),
+            (None, ElementKind::RadioButton { .. }) => length(24.0),
             (None, ElementKind::Slider { .. }) => length(28.0),
             (None, ElementKind::ColorPicker { .. }) => length(24.0),
+            (None, ElementKind::ComboBox { .. }) => length(26.0),
+            (None, ElementKind::SelectableList { items, .. }) => {
+                length((items.len() as f32 * 22.0 + 8.0).max(28.0))
+            }
+            (None, ElementKind::ListBox { visible_items, .. }) => {
+                length((*visible_items as f32 * 22.0 + 28.0).max(50.0))
+            }
+            (None, ElementKind::InputText { .. }) => length(26.0),
+            (None, ElementKind::InputNumber { .. }) => length(26.0),
+            (None, ElementKind::Tooltip { .. }) => length(24.0),
+            (None, ElementKind::TreeView { items, .. }) => {
+                let count = Self::count_tree_visible_items(items);
+                length((count as f32 * 22.0 + 8.0).max(28.0))
+            }
+            (None, ElementKind::Separator { label }) => {
+                if label.is_some() {
+                    length(18.0)
+                } else {
+                    length(8.0)
+                }
+            }
             (None, ElementKind::Popup(cfg)) => length(cfg.height),
             (None, ElementKind::Table { rows, .. }) => length((rows.len() as f32 * 22.0 + 26.0).max(40.0)),
             (None, _) => auto(),

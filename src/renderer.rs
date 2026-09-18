@@ -1,6 +1,6 @@
 use crate::assets::AssetManager;
 use crate::custom::CustomElementRegistry;
-use crate::tree::{Color, ComputedLayout, ElementKind, TextStroke, UiNode};
+use crate::tree::{Color, ComputedLayout, ElementKind, TextStroke, TreeNodeItem, UiNode};
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -164,8 +164,7 @@ impl Win32GdiRenderer {
         // Проход 1: Основные элементы интерфейса
         self.render_node(hdc, assets, root, layouts);
 
-        // Проход 2 (Overlay / Topmost Z-Index): Всплывающие модальные окна и popup (ColorPicker и т.д.)
-        // Это гарантирует, что popup ВСЕГДА рисуется ПОВЕРХ слайдеров, кнопок и других блоков
+        // Проход 2 (Overlay / Topmost Z-Index): Всплывающие модальные окна, Dropdown ComboBox и Tooltips
         self.render_popups_topmost(hdc, assets, root, layouts);
     }
 
@@ -183,10 +182,15 @@ impl Win32GdiRenderer {
                     let py = popup.y.unwrap_or(layout.y + layout.height + 4.0);
                     self.render_color_picker_popup(hdc, assets, px, py, color);
                 }
+                ElementKind::ComboBox { items, selected_index, is_open, .. } if *is_open => {
+                    self.render_combobox_dropdown(hdc, assets, layout, items, *selected_index);
+                }
+                ElementKind::Tooltip { text, is_visible } if *is_visible => {
+                    self.render_tooltip_popup(hdc, assets, layout, text);
+                }
                 ElementKind::Popup(cfg) if cfg.is_open => {
                     let px = cfg.x.unwrap_or(layout.x);
                     let py = cfg.y.unwrap_or(layout.y + layout.height + 4.0);
-                    // Рендерим базовый модальный контейнер
                     Self::render_box(
                         hdc,
                         px,
@@ -226,6 +230,120 @@ impl Win32GdiRenderer {
         for child in &node.children {
             self.render_popups_topmost(hdc, assets, child, layouts);
         }
+    }
+
+    fn render_combobox_dropdown(
+        &self,
+        hdc: HDC,
+        assets: &AssetManager,
+        layout: &ComputedLayout,
+        items: &[String],
+        selected_index: usize,
+    ) {
+        let px = layout.x;
+        let py = layout.y + layout.height + 2.0;
+        let pw = layout.width;
+        let item_h = 24.0;
+        let ph = (items.len() as f32 * item_h + 4.0).max(item_h + 4.0);
+
+        // Тень/Фон выпадающего списка
+        Self::render_box(
+            hdc,
+            px,
+            py,
+            pw,
+            ph,
+            4.0,
+            Some(&Color::rgba(0.12, 0.13, 0.16, 1.0)),
+            Some(&Color::rgba(0.28, 0.30, 0.36, 1.0)),
+            1.0,
+        );
+
+        for (i, item) in items.iter().enumerate() {
+            let iy = py + 2.0 + i as f32 * item_h;
+            let is_sel = i == selected_index;
+            if is_sel {
+                Self::render_box(
+                    hdc,
+                    px + 2.0,
+                    iy,
+                    pw - 4.0,
+                    item_h,
+                    2.0,
+                    Some(&Color::rgba(0.941, 0.443, 0.522, 0.35)),
+                    None,
+                    0.0,
+                );
+            }
+
+            let text_rect = RECT {
+                left: (px + 8.0) as i32,
+                top: iy as i32,
+                right: (px + pw - 8.0) as i32,
+                bottom: (iy + item_h) as i32,
+            };
+            let text_color = if is_sel {
+                Color::rgba(0.96, 0.70, 0.75, 1.0)
+            } else {
+                Color::rgba(0.88, 0.88, 0.90, 1.0)
+            };
+            self.render_text_with_stroke(
+                hdc,
+                assets,
+                item,
+                &text_rect,
+                None,
+                12.0,
+                &text_color,
+                None,
+                false,
+                is_sel,
+            );
+        }
+    }
+
+    fn render_tooltip_popup(
+        &self,
+        hdc: HDC,
+        assets: &AssetManager,
+        layout: &ComputedLayout,
+        text: &str,
+    ) {
+        let px = layout.x;
+        let py = layout.y - 28.0;
+        let pw = layout.width.max(60.0);
+        let ph = 24.0;
+
+        Self::render_box(
+            hdc,
+            px,
+            py,
+            pw,
+            ph,
+            4.0,
+            Some(&Color::rgba(0.08, 0.08, 0.10, 0.95)),
+            Some(&Color::rgba(0.35, 0.36, 0.42, 1.0)),
+            1.0,
+        );
+
+        let text_rect = RECT {
+            left: (px + 6.0) as i32,
+            top: py as i32,
+            right: (px + pw - 6.0) as i32,
+            bottom: (py + ph) as i32,
+        };
+        self.render_text_with_stroke(
+            hdc,
+            assets,
+            text,
+            &text_rect,
+            None,
+            11.0,
+            &Color::rgba(0.95, 0.95, 0.96, 1.0),
+            None,
+            true,
+            false,
+        );
     }
 
     fn render_node(
@@ -298,7 +416,7 @@ impl Win32GdiRenderer {
                     let box_size = 18.0;
                     let box_top = top + (height - box_size) / 2.0;
                     let check_color = if *checked {
-                        Color::rgba(0.94, 0.44, 0.52, 1.0)
+                        Color::rgba(0.941, 0.443, 0.522, 1.0)
                     } else {
                         Color::rgba(0.13, 0.14, 0.16, 1.0)
                     };
@@ -337,6 +455,59 @@ impl Win32GdiRenderer {
 
                     let label_rect = RECT {
                         left: (left + box_size + 8.0) as i32,
+                        top: top as i32,
+                        right: (left + width) as i32,
+                        bottom: (top + height) as i32,
+                    };
+                    self.render_text_with_stroke(
+                        hdc,
+                        assets,
+                        label,
+                        &label_rect,
+                        node.style.font_family.as_deref(),
+                        13.0,
+                        &Color::rgba(0.92, 0.92, 0.94, 1.0),
+                        node.style.text_stroke.as_ref(),
+                        false,
+                        false,
+                    );
+                }
+                ElementKind::RadioButton { label, selected, .. } => {
+                    let circle_size = 16.0;
+                    let circle_top = top + (height - circle_size) / 2.0;
+
+                    // Внешний круг
+                    Self::render_box(
+                        hdc,
+                        left,
+                        circle_top,
+                        circle_size,
+                        circle_size,
+                        circle_size / 2.0,
+                        Some(&Color::rgba(0.13, 0.14, 0.16, 1.0)),
+                        Some(&Color::rgba(0.35, 0.36, 0.42, 1.0)),
+                        1.0,
+                    );
+
+                    // Внутренняя активная точка
+                    if *selected {
+                        let dot_size = 8.0;
+                        let dot_offset = (circle_size - dot_size) / 2.0;
+                        Self::render_box(
+                            hdc,
+                            left + dot_offset,
+                            circle_top + dot_offset,
+                            dot_size,
+                            dot_size,
+                            dot_size / 2.0,
+                            Some(&Color::rgba(0.941, 0.443, 0.522, 1.0)),
+                            None,
+                            0.0,
+                        );
+                    }
+
+                    let label_rect = RECT {
+                        left: (left + circle_size + 8.0) as i32,
                         top: top as i32,
                         right: (left + width) as i32,
                         bottom: (top + height) as i32,
@@ -439,6 +610,376 @@ impl Win32GdiRenderer {
                         false,
                     );
                 }
+                ElementKind::ComboBox { label, items, selected_index, .. } => {
+                    let selected_text = items.get(*selected_index).cloned().unwrap_or_else(|| "Select...".to_string());
+                    // Рамка комбобокса
+                    Self::render_box(
+                        hdc,
+                        left,
+                        top,
+                        width,
+                        height,
+                        4.0,
+                        Some(&Color::rgba(0.14, 0.15, 0.18, 1.0)),
+                        Some(&Color::rgba(0.26, 0.28, 0.34, 1.0)),
+                        1.0,
+                    );
+
+                    // Стрелка раскрытия (v / ▼)
+                    let arrow_rect = RECT {
+                        left: (left + width - 20.0) as i32,
+                        top: top as i32,
+                        right: (left + width - 4.0) as i32,
+                        bottom: (top + height) as i32,
+                    };
+                    self.render_text_with_stroke(
+                        hdc,
+                        assets,
+                        "v",
+                        &arrow_rect,
+                        None,
+                        10.0,
+                        &Color::rgba(0.7, 0.7, 0.75, 1.0),
+                        None,
+                        true,
+                        false,
+                    );
+
+                    // Текст выбранного элемента
+                    let val_rect = RECT {
+                        left: (left + 8.0) as i32,
+                        top: top as i32,
+                        right: (left + width - 24.0) as i32,
+                        bottom: (top + height) as i32,
+                    };
+                    let display_val = if label.is_empty() {
+                        selected_text
+                    } else {
+                        format!("{}: {}", label, selected_text)
+                    };
+                    self.render_text_with_stroke(
+                        hdc,
+                        assets,
+                        &display_val,
+                        &val_rect,
+                        None,
+                        12.0,
+                        &Color::rgba(0.95, 0.95, 0.96, 1.0),
+                        None,
+                        false,
+                        false,
+                    );
+                }
+                ElementKind::SelectableList { items, selected_index, .. } => {
+                    let item_h = 22.0;
+                    for (i, item) in items.iter().enumerate() {
+                        let iy = top + i as f32 * item_h;
+                        let is_sel = selected_index.map_or(false, |idx| idx == i);
+                        let bg = if is_sel {
+                            Some(Color::rgba(0.941, 0.443, 0.522, 0.35))
+                        } else if i % 2 == 0 {
+                            Some(Color::rgba(0.12, 0.13, 0.15, 1.0))
+                        } else {
+                            Some(Color::rgba(0.10, 0.10, 0.12, 1.0))
+                        };
+
+                        Self::render_box(hdc, left, iy, width, item_h, 2.0, bg.as_ref(), None, 0.0);
+
+                        let text_rect = RECT {
+                            left: (left + 6.0) as i32,
+                            top: iy as i32,
+                            right: (left + width - 6.0) as i32,
+                            bottom: (iy + item_h) as i32,
+                        };
+                        let text_color = if is_sel {
+                            Color::rgba(0.98, 0.75, 0.80, 1.0)
+                        } else {
+                            Color::rgba(0.85, 0.85, 0.88, 1.0)
+                        };
+                        self.render_text_with_stroke(
+                            hdc,
+                            assets,
+                            item,
+                            &text_rect,
+                            None,
+                            11.5,
+                            &text_color,
+                            None,
+                            false,
+                            is_sel,
+                        );
+                    }
+                }
+                ElementKind::ListBox { label, items, selected_index, visible_items, .. } => {
+                    // Заголовок ListBox
+                    let title_rect = RECT {
+                        left: left as i32,
+                        top: top as i32,
+                        right: (left + width) as i32,
+                        bottom: (top + 16.0) as i32,
+                    };
+                    self.render_text_with_stroke(
+                        hdc,
+                        assets,
+                        label,
+                        &title_rect,
+                        None,
+                        11.0,
+                        &Color::rgba(0.85, 0.85, 0.88, 1.0),
+                        None,
+                        false,
+                        false,
+                    );
+
+                    let box_top = top + 18.0;
+                    let item_h = 22.0;
+                    let box_h = *visible_items as f32 * item_h;
+
+                    // Контейнер списка
+                    Self::render_box(
+                        hdc,
+                        left,
+                        box_top,
+                        width,
+                        box_h,
+                        4.0,
+                        Some(&Color::rgba(0.11, 0.115, 0.14, 1.0)),
+                        Some(&Color::rgba(0.24, 0.26, 0.32, 1.0)),
+                        1.0,
+                    );
+
+                    for (i, item) in items.iter().take(*visible_items).enumerate() {
+                        let iy = box_top + i as f32 * item_h;
+                        let is_sel = selected_index.map_or(false, |idx| idx == i);
+                        if is_sel {
+                            Self::render_box(
+                                hdc,
+                                left + 2.0,
+                                iy + 1.0,
+                                width - 4.0,
+                                item_h - 2.0,
+                                2.0,
+                                Some(&Color::rgba(0.941, 0.443, 0.522, 0.4)),
+                                None,
+                                0.0,
+                            );
+                        }
+
+                        let text_rect = RECT {
+                            left: (left + 8.0) as i32,
+                            top: iy as i32,
+                            right: (left + width - 8.0) as i32,
+                            bottom: (iy + item_h) as i32,
+                        };
+                        let color = if is_sel {
+                            Color::rgba(0.98, 0.75, 0.80, 1.0)
+                        } else {
+                            Color::rgba(0.86, 0.86, 0.89, 1.0)
+                        };
+                        self.render_text_with_stroke(
+                            hdc,
+                            assets,
+                            item,
+                            &text_rect,
+                            None,
+                            11.5,
+                            &color,
+                            None,
+                            false,
+                            is_sel,
+                        );
+                    }
+                }
+                ElementKind::InputText { label, value, placeholder, is_focused, .. } => {
+                    let border_c = if *is_focused {
+                        Color::rgba(0.941, 0.443, 0.522, 1.0)
+                    } else {
+                        Color::rgba(0.25, 0.27, 0.32, 1.0)
+                    };
+
+                    Self::render_box(
+                        hdc,
+                        left,
+                        top,
+                        width,
+                        height,
+                        4.0,
+                        Some(&Color::rgba(0.12, 0.13, 0.15, 1.0)),
+                        Some(&border_c),
+                        1.0,
+                    );
+
+                    let text_rect = RECT {
+                        left: (left + 8.0) as i32,
+                        top: top as i32,
+                        right: (left + width - 8.0) as i32,
+                        bottom: (top + height) as i32,
+                    };
+
+                    if value.is_empty() {
+                        let ph_text = if label.is_empty() {
+                            placeholder.clone()
+                        } else {
+                            format!("{}: {}", label, placeholder)
+                        };
+                        self.render_text_with_stroke(
+                            hdc,
+                            assets,
+                            &ph_text,
+                            &text_rect,
+                            None,
+                            12.0,
+                            &Color::rgba(0.45, 0.46, 0.52, 1.0),
+                            None,
+                            false,
+                            false,
+                        );
+                    } else {
+                        let display_val = if label.is_empty() {
+                            value.clone()
+                        } else {
+                            format!("{}: {}", label, value)
+                        };
+                        self.render_text_with_stroke(
+                            hdc,
+                            assets,
+                            &display_val,
+                            &text_rect,
+                            None,
+                            12.0,
+                            &Color::rgba(0.95, 0.95, 0.96, 1.0),
+                            None,
+                            false,
+                            false,
+                        );
+                    }
+                }
+                ElementKind::InputNumber { label, value, format, .. } => {
+                    Self::render_box(
+                        hdc,
+                        left,
+                        top,
+                        width,
+                        height,
+                        4.0,
+                        Some(&Color::rgba(0.12, 0.13, 0.15, 1.0)),
+                        Some(&Color::rgba(0.25, 0.27, 0.32, 1.0)),
+                        1.0,
+                    );
+
+                    let btn_w = 20.0;
+                    // Кнопка [-]
+                    let minus_rect = RECT {
+                        left: (left + width - btn_w * 2.0) as i32,
+                        top: top as i32,
+                        right: (left + width - btn_w) as i32,
+                        bottom: (top + height) as i32,
+                    };
+                    self.render_text_with_stroke(
+                        hdc,
+                        assets,
+                        "-",
+                        &minus_rect,
+                        None,
+                        13.0,
+                        &Color::rgba(0.7, 0.72, 0.78, 1.0),
+                        None,
+                        true,
+                        true,
+                    );
+
+                    // Кнопка [+]
+                    let plus_rect = RECT {
+                        left: (left + width - btn_w) as i32,
+                        top: top as i32,
+                        right: (left + width) as i32,
+                        bottom: (top + height) as i32,
+                    };
+                    self.render_text_with_stroke(
+                        hdc,
+                        assets,
+                        "+",
+                        &plus_rect,
+                        None,
+                        13.0,
+                        &Color::rgba(0.7, 0.72, 0.78, 1.0),
+                        None,
+                        true,
+                        true,
+                    );
+
+                    // Текст значения
+                    let val_str = if format.contains("%.") {
+                        format!("{:.2}", value)
+                    } else {
+                        format!("{:.0}", value)
+                    };
+                    let text_rect = RECT {
+                        left: (left + 8.0) as i32,
+                        top: top as i32,
+                        right: (left + width - btn_w * 2.0 - 4.0) as i32,
+                        bottom: (top + height) as i32,
+                    };
+                    let display_val = if label.is_empty() {
+                        val_str
+                    } else {
+                        format!("{}: {}", label, val_str)
+                    };
+                    self.render_text_with_stroke(
+                        hdc,
+                        assets,
+                        &display_val,
+                        &text_rect,
+                        None,
+                        12.0,
+                        &Color::rgba(0.95, 0.95, 0.96, 1.0),
+                        None,
+                        false,
+                        false,
+                    );
+                }
+                ElementKind::Separator { label } => {
+                    let line_y = top + height / 2.0;
+                    if let Some(lbl) = label {
+                        let text_rect = RECT {
+                            left: (left + 4.0) as i32,
+                            top: top as i32,
+                            right: (left + width) as i32,
+                            bottom: (top + height) as i32,
+                        };
+                        self.render_text_with_stroke(
+                            hdc,
+                            assets,
+                            lbl,
+                            &text_rect,
+                            None,
+                            11.0,
+                            &Color::rgba(0.941, 0.443, 0.522, 1.0),
+                            None,
+                            false,
+                            true,
+                        );
+                    } else {
+                        Self::render_box(
+                            hdc,
+                            left,
+                            line_y,
+                            width,
+                            1.0,
+                            0.0,
+                            Some(&Color::rgba(0.22, 0.23, 0.27, 1.0)),
+                            None,
+                            0.0,
+                        );
+                    }
+                }
+                ElementKind::TreeView { items, .. } => {
+                    let mut curr_y = top;
+                    Self::render_tree_view_items(self, hdc, assets, items, left, &mut curr_y, width, 0);
+                }
+                ElementKind::Tooltip { .. } => {
+                    // Рендерится поверх остальных в render_popups_topmost
+                }
                 ElementKind::Table { headers, rows } => {
                     let col_w = width / headers.len().max(1) as f32;
                     let mut curr_y = top;
@@ -522,6 +1063,87 @@ impl Win32GdiRenderer {
         // Рендерим дочерние элементы
         for child in &node.children {
             self.render_node(hdc, assets, child, layouts);
+        }
+    }
+
+    fn render_tree_view_items(
+        renderer: &Win32GdiRenderer,
+        hdc: HDC,
+        assets: &AssetManager,
+        items: &[TreeNodeItem],
+        base_x: f32,
+        curr_y: &mut f32,
+        width: f32,
+        depth: usize,
+    ) {
+        let item_h = 22.0;
+        let indent = depth as f32 * 14.0;
+
+        for item in items {
+            let iy = *curr_y;
+            let has_children = !item.children.is_empty();
+
+            if item.is_selected {
+                Self::render_box(
+                    hdc,
+                    base_x + indent,
+                    iy,
+                    width - indent,
+                    item_h,
+                    2.0,
+                    Some(&Color::rgba(0.941, 0.443, 0.522, 0.35)),
+                    None,
+                    0.0,
+                );
+            }
+
+            // Стрелка узла [>] или [v]
+            let arrow_icon = if has_children {
+                if item.is_expanded { "v " } else { "> " }
+            } else {
+                "• "
+            };
+
+            let label_rect = RECT {
+                left: (base_x + indent + 4.0) as i32,
+                top: iy as i32,
+                right: (base_x + width) as i32,
+                bottom: (iy + item_h) as i32,
+            };
+            let text_to_draw = format!("{}{}", arrow_icon, item.label);
+            let color = if item.is_selected {
+                Color::rgba(0.98, 0.75, 0.80, 1.0)
+            } else {
+                Color::rgba(0.88, 0.88, 0.91, 1.0)
+            };
+
+            renderer.render_text_with_stroke(
+                hdc,
+                assets,
+                &text_to_draw,
+                &label_rect,
+                None,
+                11.5,
+                &color,
+                None,
+                false,
+                item.is_selected,
+            );
+
+            *curr_y += item_h;
+
+            if item.is_expanded && has_children {
+                Self::render_tree_view_items(
+                    renderer,
+                    hdc,
+                    assets,
+                    &item.children,
+                    base_x,
+                    curr_y,
+                    width,
+                    depth + 1,
+                );
+            }
         }
     }
 

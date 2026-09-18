@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use crate::assets::AssetManager;
 use crate::custom::CustomElementRegistry;
-use crate::tree::{Color, ElementKind, FlexDirection, NodeStyle, PopupConfig, TextStroke, UiNode};
+use crate::pointer::PointerShape;
+use crate::tree::{Color, ElementKind, FlexDirection, NodeStyle, PopupConfig, TextStroke, TreeNodeItem, UiNode};
 
 pub type NativeHandler = Arc<dyn Fn(&serde_json::Value) -> std::result::Result<serde_json::Value, String> + Send + Sync>;
 
@@ -74,6 +75,29 @@ impl ScriptEngine {
 
         let engine_table = self.lua.create_table()?;
         engine_table.set("invoke", invoke_fn)?;
+
+        // Поддержка установки формы курсора из Lua: engine.set_pointer("hand" | "arrow" | "wait" | "text"...)
+        let set_pointer_fn = self.lua.create_function(|_lua, shape_name: String| {
+            let shape = PointerShape::from_str_name(&shape_name);
+            #[cfg(windows)]
+            {
+                crate::pointer::win32::apply_win32_cursor(shape);
+            }
+            Ok(shape.to_str_name())
+        })?;
+        engine_table.set("set_pointer", set_pointer_fn.clone())?;
+        engine_table.set("set_cursor", set_pointer_fn)?;
+
+        // Поддержка сброса формы курсора в default
+        let reset_pointer_fn = self.lua.create_function(|_lua, ()| {
+            #[cfg(windows)]
+            {
+                crate::pointer::win32::apply_win32_cursor(PointerShape::Default);
+            }
+            Ok(true)
+        })?;
+        engine_table.set("reset_pointer", reset_pointer_fn.clone())?;
+        engine_table.set("reset_cursor", reset_pointer_fn)?;
 
         let assets_clone = self.assets.clone();
         let load_asset_fn = self.lua.create_function(move |lua, path: String| {
@@ -149,7 +173,8 @@ impl ScriptEngine {
                         border_color = st.border_color,
                         background_color = st.bg or { r = 0.11, g = 0.12, b = 0.14, a = 1.0 },
                         font_family = st.font,
-                        text_stroke = st.text_stroke
+                        text_stroke = st.text_stroke,
+                        cursor = props.cursor or st.cursor
                     },
                     children = props.children or {}
                 }
@@ -177,7 +202,8 @@ impl ScriptEngine {
                         border_color = st.border_color,
                         background_color = st.bg,
                         font_family = st.font,
-                        text_stroke = st.text_stroke
+                        text_stroke = st.text_stroke,
+                        cursor = props.cursor or st.cursor
                     },
                     children = props.children or {}
                 }
@@ -205,7 +231,8 @@ impl ScriptEngine {
                         margin = st.margin or 0.0,
                         padding = st.padding or 0.0,
                         font_family = st.font,
-                        text_stroke = st.text_stroke or props.stroke
+                        text_stroke = st.text_stroke or props.stroke,
+                        cursor = props.cursor or st.cursor
                     },
                     children = {}
                 }
@@ -233,7 +260,8 @@ impl ScriptEngine {
                         border_color = st.border_color,
                         background_color = st.bg or { r = 0.25, g = 0.55, b = 0.95, a = 1.0 },
                         font_family = st.font,
-                        text_stroke = st.text_stroke
+                        text_stroke = st.text_stroke,
+                        cursor = props.cursor or st.cursor or "hand"
                     },
                     children = {}
                 }
@@ -256,7 +284,33 @@ impl ScriptEngine {
                         width = st.width,
                         height = st.height or 24.0,
                         font_family = st.font,
-                        text_stroke = st.text_stroke
+                        text_stroke = st.text_stroke,
+                        cursor = props.cursor or st.cursor or "hand"
+                    },
+                    children = {}
+                }
+            end
+
+            function ui.RadioButton(props)
+                props = props or {}
+                local st = merge_styles(props.class, props)
+                return {
+                    id = props.id or "radio_button",
+                    class = props.class,
+                    kind = {
+                        RadioButton = {
+                            label = tostring(props.label or "Option"),
+                            selected = (props.selected ~= nil and props.selected) or false,
+                            group = props.group,
+                            on_select = props.on_select or props.on_change
+                        }
+                    },
+                    style = {
+                        width = st.width,
+                        height = st.height or 24.0,
+                        font_family = st.font,
+                        text_stroke = st.text_stroke,
+                        cursor = props.cursor or st.cursor or "hand"
                     },
                     children = {}
                 }
@@ -280,7 +334,8 @@ impl ScriptEngine {
                     style = {
                         width = st.width or 220.0,
                         height = st.height or 28.0,
-                        font_family = st.font
+                        font_family = st.font,
+                        cursor = props.cursor or st.cursor or "hand"
                     },
                     children = {}
                 }
@@ -316,6 +371,206 @@ impl ScriptEngine {
                     style = {
                         width = st.width or 180.0,
                         height = st.height or 24.0,
+                        font_family = st.font,
+                        cursor = props.cursor or st.cursor or "hand"
+                    },
+                    children = {}
+                }
+            end
+
+            function ui.ComboBox(props)
+                props = props or {}
+                local st = merge_styles(props.class, props)
+                return {
+                    id = props.id or "combobox",
+                    class = props.class,
+                    kind = {
+                        ComboBox = {
+                            label = tostring(props.label or ""),
+                            items = props.items or {},
+                            selected_index = (props.selected_index and props.selected_index - 1) or 0,
+                            is_open = (props.is_open ~= nil and props.is_open) or false,
+                            on_select = props.on_select,
+                            on_toggle = props.on_toggle
+                        }
+                    },
+                    style = {
+                        width = st.width or 220.0,
+                        height = st.height or 26.0,
+                        font_family = st.font,
+                        cursor = props.cursor or st.cursor or "hand"
+                    },
+                    children = {}
+                }
+            end
+
+            function ui.SelectableList(props)
+                props = props or {}
+                local st = merge_styles(props.class, props)
+                local sel_idx = nil
+                if props.selected_index ~= nil then
+                    sel_idx = props.selected_index - 1
+                end
+                return {
+                    id = props.id or "selectable_list",
+                    class = props.class,
+                    kind = {
+                        SelectableList = {
+                            items = props.items or {},
+                            selected_index = sel_idx,
+                            on_select = props.on_select
+                        }
+                    },
+                    style = {
+                        width = st.width,
+                        height = st.height,
+                        font_family = st.font,
+                        cursor = props.cursor or st.cursor or "hand"
+                    },
+                    children = {}
+                }
+            end
+
+            function ui.ListBox(props)
+                props = props or {}
+                local st = merge_styles(props.class, props)
+                local sel_idx = nil
+                if props.selected_index ~= nil then
+                    sel_idx = props.selected_index - 1
+                end
+                return {
+                    id = props.id or "list_box",
+                    class = props.class,
+                    kind = {
+                        ListBox = {
+                            label = tostring(props.label or "ListBox"),
+                            items = props.items or {},
+                            selected_index = sel_idx,
+                            visible_items = props.visible_items or 5,
+                            on_select = props.on_select
+                        }
+                    },
+                    style = {
+                        width = st.width or 220.0,
+                        height = st.height,
+                        font_family = st.font,
+                        cursor = props.cursor or st.cursor or "hand"
+                    },
+                    children = {}
+                }
+            end
+
+            function ui.Tooltip(props)
+                props = props or {}
+                local st = merge_styles(props.class, props)
+                return {
+                    id = props.id or "tooltip",
+                    class = props.class,
+                    kind = {
+                        Tooltip = {
+                            text = tostring(props.text or ""),
+                            is_visible = (props.is_visible ~= nil and props.is_visible) or true
+                        }
+                    },
+                    style = {
+                        width = st.width,
+                        height = st.height,
+                        font_family = st.font
+                    },
+                    children = {}
+                }
+            end
+
+            function ui.TreeView(props)
+                props = props or {}
+                local st = merge_styles(props.class, props)
+                return {
+                    id = props.id or "tree_view",
+                    class = props.class,
+                    kind = {
+                        TreeView = {
+                            items = props.items or {},
+                            on_toggle = props.on_toggle,
+                            on_select = props.on_select
+                        }
+                    },
+                    style = {
+                        width = st.width or 240.0,
+                        height = st.height,
+                        font_family = st.font,
+                        cursor = props.cursor or st.cursor or "hand"
+                    },
+                    children = {}
+                }
+            end
+
+            function ui.InputText(props)
+                props = props or {}
+                local st = merge_styles(props.class, props)
+                return {
+                    id = props.id or "input_text",
+                    class = props.class,
+                    kind = {
+                        InputText = {
+                            label = tostring(props.label or ""),
+                            value = tostring(props.value or ""),
+                            placeholder = tostring(props.placeholder or "Enter text..."),
+                            is_focused = (props.is_focused ~= nil and props.is_focused) or false,
+                            on_change = props.on_change
+                        }
+                    },
+                    style = {
+                        width = st.width or 220.0,
+                        height = st.height or 26.0,
+                        font_family = st.font,
+                        cursor = props.cursor or st.cursor or "text"
+                    },
+                    children = {}
+                }
+            end
+
+            function ui.InputNumber(props)
+                props = props or {}
+                local st = merge_styles(props.class, props)
+                return {
+                    id = props.id or "input_number",
+                    class = props.class,
+                    kind = {
+                        InputNumber = {
+                            label = tostring(props.label or ""),
+                            value = tonumber(props.value or 0),
+                            step = tonumber(props.step or 1),
+                            min = props.min,
+                            max = props.max,
+                            format = props.format or "%.0f",
+                            on_change = props.on_change
+                        }
+                    },
+                    style = {
+                        width = st.width or 220.0,
+                        height = st.height or 26.0,
+                        font_family = st.font,
+                        cursor = props.cursor or st.cursor or "hand"
+                    },
+                    children = {}
+                }
+            end
+
+            function ui.Separator(props)
+                props = props or {}
+                local st = merge_styles(props.class, props)
+                local lbl = props.label or props.text
+                return {
+                    id = props.id or "separator",
+                    class = props.class,
+                    kind = {
+                        Separator = {
+                            label = lbl
+                        }
+                    },
+                    style = {
+                        width = st.width or props.width,
+                        height = st.height or (lbl and 18.0 or 8.0),
                         font_family = st.font
                     },
                     children = {}
@@ -351,7 +606,8 @@ impl ScriptEngine {
                         border_color = st.border_color or { r = 0.35, g = 0.40, b = 0.50, a = 1.0 },
                         border_width = st.border_width or 1.5,
                         background_color = st.bg or { r = 0.13, g = 0.14, b = 0.17, a = 1.0 },
-                        font_family = st.font
+                        font_family = st.font,
+                        cursor = props.cursor or st.cursor
                     },
                     children = props.children or {}
                 }
@@ -372,7 +628,8 @@ impl ScriptEngine {
                     style = {
                         width = st.width,
                         height = st.height,
-                        font_family = st.font
+                        font_family = st.font,
+                        cursor = props.cursor or st.cursor
                     },
                     children = {}
                 }
@@ -399,7 +656,8 @@ impl ScriptEngine {
                         border_color = st.border_color,
                         border_width = st.border_width or 0.0,
                         border_radius = st.border_radius or 0.0,
-                        font_family = st.font
+                        font_family = st.font,
+                        cursor = props.cursor or st.cursor
                     },
                     children = {}
                 }
@@ -461,6 +719,32 @@ impl ScriptEngine {
         }
     }
 
+    fn parse_tree_node_item(&self, tbl: &Table) -> TreeNodeItem {
+        let id: String = tbl.get("id").unwrap_or_else(|_| "node".to_string());
+        let label: String = tbl.get("label").unwrap_or_else(|_| "Item".to_string());
+        let icon: Option<String> = tbl.get("icon").ok();
+        let is_expanded: bool = tbl.get("is_expanded").unwrap_or(false);
+        let is_selected: bool = tbl.get("is_selected").unwrap_or(false);
+
+        let mut children = Vec::new();
+        if let Ok(children_tbl) = tbl.get::<Table>("children") {
+            for val in children_tbl.sequence_values::<Table>() {
+                if let Ok(child_tbl) = val {
+                    children.push(self.parse_tree_node_item(&child_tbl));
+                }
+            }
+        }
+
+        TreeNodeItem {
+            id,
+            label,
+            icon,
+            is_expanded,
+            is_selected,
+            children,
+        }
+    }
+
     fn parse_ui_node(&self, tbl: &Table) -> Result<UiNode> {
         let id: String = tbl.get("id").unwrap_or_else(|_| "node".to_string());
         let class_name: Option<String> = tbl.get("class").ok();
@@ -477,6 +761,8 @@ impl ScriptEngine {
             let bg_tbl: Option<Table> = st.get("background_color").ok();
             let border_tbl: Option<Table> = st.get("border_color").ok();
             let stroke_tbl: Option<Table> = st.get("text_stroke").ok();
+            let cursor_str: Option<String> = st.get("cursor").ok();
+            let cursor = cursor_str.as_deref().map(PointerShape::from_str_name);
 
             NodeStyle {
                 x: st.get("x").ok(),
@@ -493,6 +779,7 @@ impl ScriptEngine {
                 background_color: self.parse_color(&bg_tbl),
                 font_family: st.get("font_family").ok(),
                 text_stroke: self.parse_stroke(&stroke_tbl),
+                cursor,
             }
         } else {
             NodeStyle::default()
@@ -526,6 +813,13 @@ impl ScriptEngine {
                     label: chk_tbl.get("label").unwrap_or_default(),
                     checked: chk_tbl.get("checked").unwrap_or(false),
                     on_change: chk_tbl.get("on_change").ok(),
+                }
+            } else if let Ok(radio_tbl) = kind_tbl.get::<Table>("RadioButton") {
+                ElementKind::RadioButton {
+                    label: radio_tbl.get("label").unwrap_or_default(),
+                    selected: radio_tbl.get("selected").unwrap_or(false),
+                    group: radio_tbl.get("group").ok(),
+                    on_select: radio_tbl.get("on_select").ok(),
                 }
             } else if let Ok(sld_tbl) = kind_tbl.get::<Table>("Slider") {
                 ElementKind::Slider {
@@ -561,6 +855,78 @@ impl ScriptEngine {
                     popup,
                     on_change: cp_tbl.get("on_change").ok(),
                     on_toggle: cp_tbl.get("on_toggle").ok(),
+                }
+            } else if let Ok(combo_tbl) = kind_tbl.get::<Table>("ComboBox") {
+                let items = combo_tbl.get::<Vec<String>>("items").unwrap_or_default();
+                let selected_index = combo_tbl.get::<usize>("selected_index").unwrap_or(0);
+                let is_open = combo_tbl.get::<bool>("is_open").unwrap_or(false);
+                ElementKind::ComboBox {
+                    label: combo_tbl.get("label").unwrap_or_default(),
+                    items,
+                    selected_index,
+                    is_open,
+                    on_select: combo_tbl.get("on_select").ok(),
+                    on_toggle: combo_tbl.get("on_toggle").ok(),
+                }
+            } else if let Ok(list_tbl) = kind_tbl.get::<Table>("SelectableList") {
+                let items = list_tbl.get::<Vec<String>>("items").unwrap_or_default();
+                let selected_index = list_tbl.get::<Option<usize>>("selected_index").ok().flatten();
+                ElementKind::SelectableList {
+                    items,
+                    selected_index,
+                    on_select: list_tbl.get("on_select").ok(),
+                }
+            } else if let Ok(listbox_tbl) = kind_tbl.get::<Table>("ListBox") {
+                let items = listbox_tbl.get::<Vec<String>>("items").unwrap_or_default();
+                let selected_index = listbox_tbl.get::<Option<usize>>("selected_index").ok().flatten();
+                let visible_items = listbox_tbl.get::<usize>("visible_items").unwrap_or(5);
+                ElementKind::ListBox {
+                    label: listbox_tbl.get("label").unwrap_or_default(),
+                    items,
+                    selected_index,
+                    visible_items,
+                    on_select: listbox_tbl.get("on_select").ok(),
+                }
+            } else if let Ok(tt_tbl) = kind_tbl.get::<Table>("Tooltip") {
+                ElementKind::Tooltip {
+                    text: tt_tbl.get("text").unwrap_or_default(),
+                    is_visible: tt_tbl.get("is_visible").unwrap_or(true),
+                }
+            } else if let Ok(tree_tbl) = kind_tbl.get::<Table>("TreeView") {
+                let mut items = Vec::new();
+                if let Ok(items_tbl) = tree_tbl.get::<Table>("items") {
+                    for val in items_tbl.sequence_values::<Table>() {
+                        if let Ok(item_t) = val {
+                            items.push(self.parse_tree_node_item(&item_t));
+                        }
+                    }
+                }
+                ElementKind::TreeView {
+                    items,
+                    on_toggle: tree_tbl.get("on_toggle").ok(),
+                    on_select: tree_tbl.get("on_select").ok(),
+                }
+            } else if let Ok(inp_tbl) = kind_tbl.get::<Table>("InputText") {
+                ElementKind::InputText {
+                    label: inp_tbl.get("label").unwrap_or_default(),
+                    value: inp_tbl.get("value").unwrap_or_default(),
+                    placeholder: inp_tbl.get("placeholder").unwrap_or_default(),
+                    is_focused: inp_tbl.get("is_focused").unwrap_or(false),
+                    on_change: inp_tbl.get("on_change").ok(),
+                }
+            } else if let Ok(num_tbl) = kind_tbl.get::<Table>("InputNumber") {
+                ElementKind::InputNumber {
+                    label: num_tbl.get("label").unwrap_or_default(),
+                    value: num_tbl.get("value").unwrap_or(0.0),
+                    step: num_tbl.get("step").unwrap_or(1.0),
+                    min: num_tbl.get("min").ok(),
+                    max: num_tbl.get("max").ok(),
+                    format: num_tbl.get("format").unwrap_or_else(|_| "%.0f".to_string()),
+                    on_change: num_tbl.get("on_change").ok(),
+                }
+            } else if let Ok(sep_tbl) = kind_tbl.get::<Table>("Separator") {
+                ElementKind::Separator {
+                    label: sep_tbl.get("label").ok(),
                 }
             } else if let Ok(pop_tbl) = kind_tbl.get::<Table>("Popup") {
                 let popup = PopupConfig {
