@@ -1,7 +1,11 @@
 pub mod assets;
 #[cfg(windows)]
 pub mod color_popup;
+pub mod context;
 pub mod custom;
+pub mod draw_list;
+pub mod draw_list_builder;
+pub mod input;
 pub mod layout;
 pub mod pointer;
 #[cfg(windows)]
@@ -10,7 +14,11 @@ pub mod script;
 pub mod tree;
 
 pub use assets::AssetManager;
+pub use context::GuiContext;
 pub use custom::CustomElementRegistry;
+pub use draw_list::{DrawCmd, DrawList, Rect, Vec2};
+pub use draw_list_builder::DrawListBuilder;
+pub use input::{ActiveDrag, InputState, UiAction};
 pub use layout::LayoutEngine;
 pub use pointer::PointerShape;
 #[cfg(windows)]
@@ -145,6 +153,29 @@ mod tests {
             assert!(l.width > 0.0, "Width must be > 0 for {}", child.id);
             assert!(l.height > 0.0, "Height must be > 0 for {}", child.id);
         }
+    }
+
+    #[test]
+    fn test_draw_list_compilation() {
+        let engine = ScriptEngine::new().expect("Failed to create ScriptEngine");
+        let script = r#"
+            function render()
+                return ui.Window {
+                    id = "wnd",
+                    children = {
+                        ui.Text { text = "Hello DrawList" },
+                        ui.Button { label = "Click me" }
+                    }
+                }
+            end
+        "#;
+        engine.load_script(script).expect("Failed to load script");
+        let tree = engine.render_tree(&json!({})).expect("Render tree failed");
+        let mut layout_engine = LayoutEngine::new();
+        layout_engine.compute(&tree, 400.0, 300.0).expect("Layout failed");
+
+        let draw_list = DrawListBuilder::build(&tree, layout_engine.layouts());
+        assert!(!draw_list.commands.is_empty());
     }
 
     #[test]

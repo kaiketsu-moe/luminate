@@ -7,6 +7,9 @@ pub struct LayoutEngine {
     layouts: HashMap<String, ComputedLayout>,
 }
 
+unsafe impl Send for LayoutEngine {}
+unsafe impl Sync for LayoutEngine {}
+
 impl LayoutEngine {
     pub fn new() -> Self {
         Self {
