@@ -102,8 +102,18 @@ impl Win32WindowApp {
         if !state_ptr.is_null() {
             let gui_mutex = unsafe { &*state_ptr };
 
-            // 1. Диспетчеризация через GuiContext
-            if let Some(res) = gui_mutex.lock().handle_win32_message(hwnd, msg, wparam, lparam) {
+            // 1. Диспетчеризация через GuiContext (WM_SETCURSOR, клики, мышь, репаинт)
+            if msg == windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP {
+                let res = gui_mutex.lock().handle_win32_message(hwnd, msg, wparam, lparam);
+                unsafe {
+                    if windows::Win32::UI::Input::KeyboardAndMouse::GetCapture() == hwnd {
+                        let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                    }
+                }
+                if let Some(r) = res {
+                    return r;
+                }
+            } else if let Some(res) = gui_mutex.lock().handle_win32_message(hwnd, msg, wparam, lparam) {
                 return res;
             }
 
@@ -119,7 +129,7 @@ impl Win32WindowApp {
                 return LRESULT(0);
             }
 
-            // 3. Double-Buffering рендеринг
+            // 4. Double-Buffering рендеринг
             if msg == WM_PAINT {
                 let mut ps = PAINTSTRUCT::default();
                 let hdc = unsafe { BeginPaint(hwnd, &mut ps) };

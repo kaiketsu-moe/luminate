@@ -18,7 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, SW_SHOW,
-    WM_DESTROY, WM_PAINT, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WM_CAPTURECHANGED, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_SETCURSOR, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 struct FpsBadgeRenderer;
@@ -80,53 +81,122 @@ unsafe extern "system" fn demo_wnd_proc(
     if !state_ptr.is_null() {
         let shared = unsafe { &*state_ptr };
 
-        // 1. Централизованная обработка ввода и курсора через GuiContext
-        if let Some(res) = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam) {
-            return res;
-        }
-
-        // 2. Стандартная отрисовка Double-Buffering
-        if msg == WM_PAINT {
-            let mut ps = PAINTSTRUCT::default();
-            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-
-            let mut client_rect = RECT::default();
-            unsafe {
-                let _ = GetClientRect(hwnd, &mut client_rect);
-            }
-            let width = client_rect.right - client_rect.left;
-            let height = client_rect.bottom - client_rect.top;
-
-            if width > 0 && height > 0 {
-                unsafe {
-                    let mem_dc = CreateCompatibleDC(Some(hdc));
-                    let mem_bmp = CreateCompatibleBitmap(hdc, width, height);
-                    let old_bmp = SelectObject(mem_dc, HGDIOBJ(mem_bmp.0));
-
-                    let brush = CreateSolidBrush(COLORREF(0x00161413)); // Graphite Canvas
-                    FillRect(mem_dc, &client_rect, brush);
-                    let _ = DeleteObject(HGDIOBJ(brush.0));
-
-                    // Отрисовка скомпилированного DrawList через GuiContext
-                    shared.gui.lock().render(mem_dc);
-
-                    let _ = BitBlt(hdc, 0, 0, width, height, Some(mem_dc), 0, 0, SRCCOPY);
-
-                    SelectObject(mem_dc, old_bmp);
-                    let _ = DeleteObject(HGDIOBJ(mem_bmp.0));
-                    let _ = DeleteDC(mem_dc);
+        match msg {
+            WM_SETCURSOR => {
+                // Не логируем WM_SETCURSOR, чтобы не спамить в консоль
+                if let Some(res) = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam) {
+                    return res;
                 }
             }
-
-            unsafe {
-                let _ = EndPaint(hwnd, &ps);
+            WM_LBUTTONDOWN => {
+                println!("[Trace:WndProc] -> WM_LBUTTONDOWN (Acquiring lock)...");
+                let mut gui_lock = shared.gui.lock();
+                println!("[Trace:WndProc]    WM_LBUTTONDOWN locked, handling message...");
+                let res = gui_lock.handle_win32_message(hwnd, msg, wparam, lparam);
+                drop(gui_lock);
+                println!("[Trace:WndProc] <- WM_LBUTTONDOWN processed, lock released.");
+                if let Some(r) = res {
+                    return r;
+                }
             }
-            return LRESULT(0);
-        }
+            WM_MOUSEMOVE => {
+                // Если есть активный перетаскиваемый объект, логируем
+                let mut gui_lock = shared.gui.lock();
+                let is_drag = gui_lock.input.drag.is_dragging();
+                if is_drag {
+                    println!("[Trace:WndProc] -> WM_MOUSEMOVE during active drag...");
+                }
+                let res = gui_lock.handle_win32_message(hwnd, msg, wparam, lparam);
+                drop(gui_lock);
+                if is_drag {
+                    println!("[Trace:WndProc] <- WM_MOUSEMOVE drag processed.");
+                }
+                if let Some(r) = res {
+                    return r;
+                }
+            }
+            WM_LBUTTONUP => {
+                println!("[Trace:WndProc] -> WM_LBUTTONUP (Acquiring lock)...");
+                let res = {
+                    let mut gui_lock = shared.gui.lock();
+                    println!("[Trace:WndProc]    WM_LBUTTONUP locked, handling message...");
+                    let r = gui_lock.handle_win32_message(hwnd, msg, wparam, lparam);
+                    println!("[Trace:WndProc]    Dropping gui_lock inside WM_LBUTTONUP...");
+                    r
+                };
+                println!("[Trace:WndProc] <- WM_LBUTTONUP processed, lock fully released.");
+                
+                // Освобождаем захват мыши СТРОГО ПОСЛЕ отпускания лока мьютекса!
+                unsafe {
+                    if windows::Win32::UI::Input::KeyboardAndMouse::GetCapture() == hwnd {
+                        println!("[Trace:WndProc] Releasing capture outside mutex lock...");
+                        let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                        println!("[Trace:WndProc] ReleaseCapture outside lock completed.");
+                    }
+                }
 
-        if msg == WM_DESTROY {
-            unsafe { PostQuitMessage(0) };
-            return LRESULT(0);
+                if let Some(r) = res {
+                    return r;
+                }
+            }
+            WM_CAPTURECHANGED => {
+                println!("[Trace:WndProc] -> WM_CAPTURECHANGED (Acquiring lock)...");
+                let mut gui_lock = shared.gui.lock();
+                let res = gui_lock.handle_win32_message(hwnd, msg, wparam, lparam);
+                drop(gui_lock);
+                println!("[Trace:WndProc] <- WM_CAPTURECHANGED processed, lock released.");
+                if let Some(r) = res {
+                    return r;
+                }
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+
+                let mut client_rect = RECT::default();
+                unsafe {
+                    let _ = GetClientRect(hwnd, &mut client_rect);
+                }
+                let width = client_rect.right - client_rect.left;
+                let height = client_rect.bottom - client_rect.top;
+
+                if width > 0 && height > 0 {
+                    unsafe {
+                        let mem_dc = CreateCompatibleDC(Some(hdc));
+                        let mem_bmp = CreateCompatibleBitmap(hdc, width, height);
+                        let old_bmp = SelectObject(mem_dc, HGDIOBJ(mem_bmp.0));
+
+                        let brush = CreateSolidBrush(COLORREF(0x00161413)); // Graphite Canvas
+                        FillRect(mem_dc, &client_rect, brush);
+                        let _ = DeleteObject(HGDIOBJ(brush.0));
+
+                        let gui_lock = shared.gui.lock();
+                        gui_lock.render(mem_dc);
+                        drop(gui_lock);
+
+                        let _ = BitBlt(hdc, 0, 0, width, height, Some(mem_dc), 0, 0, SRCCOPY);
+
+                        SelectObject(mem_dc, old_bmp);
+                        let _ = DeleteObject(HGDIOBJ(mem_bmp.0));
+                        let _ = DeleteDC(mem_dc);
+                    }
+                }
+
+                unsafe {
+                    let _ = EndPaint(hwnd, &ps);
+                }
+                return LRESULT(0);
+            }
+            WM_DESTROY => {
+                println!("[Trace:WndProc] -> WM_DESTROY");
+                unsafe { PostQuitMessage(0) };
+                return LRESULT(0);
+            }
+            _ => {
+                if let Some(res) = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam) {
+                    return res;
+                }
+            }
         }
     }
 
@@ -234,13 +304,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let h = (client_rect.bottom - client_rect.top).max(100) as f32;
 
             let mut gui_lock = shared_worker.gui.lock();
-            if gui_lock.update(&json!({}), w, h) {
-                drop(gui_lock);
+            let updated = gui_lock.update(&json!({}), w, h);
+            drop(gui_lock);
+
+            if updated {
                 unsafe {
                     let _ = InvalidateRect(Some(hwnd_local), None, false);
                 }
-            } else {
-                drop(gui_lock);
             }
 
             thread::sleep(Duration::from_millis(16));
@@ -248,12 +318,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let mut msg = MSG::default();
+    println!("[Trace:MainLoop] Starting GetMessage loop...");
     unsafe {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
+    println!("[Trace:MainLoop] GetMessage loop finished.");
 
     shared.running.store(false, Ordering::Relaxed);
     Ok(())

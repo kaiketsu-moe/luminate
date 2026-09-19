@@ -14,15 +14,15 @@ use std::collections::HashMap;
 #[cfg(windows)]
 use crate::input::win32::apply_win32_cursor;
 #[cfg(windows)]
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 #[cfg(windows)]
-use windows::Win32::Graphics::Gdi::{InvalidateRect, HDC};
+use windows::Win32::Graphics::Gdi::{ScreenToClient, HDC};
 #[cfg(windows)]
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, SetCapture};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowRect, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_SETCURSOR,
+    GetCursorPos, HTCLIENT, WM_CAPTURECHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_SETCURSOR,
 };
 
 /// Единый координатор и контекст GUI
@@ -794,14 +794,22 @@ impl GuiContext {
         match msg {
             WM_ERASEBKGND => Some(LRESULT(1)),
             WM_SETCURSOR => {
+                // lparam LOWORD - это hit-test код (HTCLIENT, HTLEFT, HTRIGHT, HTCAPTION и т.д.)
+                let hit_test_code = (lparam.0 & 0xFFFF) as u32;
+
+                // Если курсор над неклиентской областью (рамка ресайза, системный заголовок, кнопки окна),
+                // МЫ НЕ ТРОГАЕМ ЕГО и отдаем в DefWindowProcW для правильного отображения стрелок ресайза!
+                if hit_test_code != HTCLIENT {
+                    return None;
+                }
+
                 let mut pt = windows::Win32::Foundation::POINT::default();
-                let mut wnd_rect = RECT::default();
                 unsafe {
                     let _ = GetCursorPos(&mut pt);
-                    let _ = GetWindowRect(hwnd, &mut wnd_rect);
+                    let _ = ScreenToClient(hwnd, &mut pt);
                 }
-                let mx = (pt.x - wnd_rect.left) as f32;
-                let my = (pt.y - wnd_rect.top) as f32;
+                let mx = pt.x as f32;
+                let my = pt.y as f32;
 
                 let shape = if let Some(tree) = &self.current_tree {
                     self.input.resolve_cursor(tree, &self.layouts, mx, my)
@@ -820,7 +828,7 @@ impl GuiContext {
                     let actions = self.input.handle_mouse_down(x, y, tree, &self.layouts);
                     self.execute_ui_actions(hwnd, actions);
                 }
-                Some(LRESULT(0))
+                None
             }
             WM_MOUSEMOVE => {
                 let x = (lparam.0 & 0xFFFF) as i16 as f32;
@@ -828,11 +836,18 @@ impl GuiContext {
 
                 let actions = self.input.handle_mouse_move(x, y, &self.layouts);
                 self.execute_ui_actions(hwnd, actions);
-                Some(LRESULT(0))
+                None
             }
             WM_LBUTTONUP => {
                 let actions = self.input.handle_mouse_up();
                 self.execute_ui_actions(hwnd, actions);
+                None
+            }
+            WM_CAPTURECHANGED => {
+                let current_capture = unsafe { GetCapture() };
+                if current_capture != hwnd {
+                    self.input.drag.stop();
+                }
                 Some(LRESULT(0))
             }
             _ => None,
@@ -844,17 +859,21 @@ impl GuiContext {
         for action in actions {
             match action {
                 UiAction::TriggerEvent { event, payload } => {
+                    println!("[Trace:Action] Triggering Lua event '{}'...", event);
                     let _ = self.script_engine.trigger_event(&event, &payload);
+                    println!("[Trace:Action] Event '{}' finished.", event);
                 }
                 UiAction::CaptureMouse => unsafe {
-                    SetCapture(hwnd);
+                    println!("[Trace:Action] SetCapture(hwnd)...");
+                    if GetCapture() != hwnd {
+                        SetCapture(hwnd);
+                    }
+                    println!("[Trace:Action] SetCapture done.");
                 },
-                UiAction::ReleaseMouse => unsafe {
-                    let _ = ReleaseCapture();
+                UiAction::ReleaseMouse => {
+                    // ReleaseCapture вызывается оконным циклом асинхронно
                 },
-                UiAction::Repaint => unsafe {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                },
+                UiAction::Repaint => {}
             }
         }
     }
