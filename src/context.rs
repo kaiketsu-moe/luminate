@@ -1,16 +1,18 @@
 use crate::assets::AssetManager;
+use crate::core::geom::ComputedLayout;
 use crate::custom::CustomElementRegistry;
-use crate::draw_list::DrawList;
-use crate::draw_list_builder::DrawListBuilder;
-use crate::input::{InputState, UiAction};
+use crate::input::context::{InputContext, UiAction};
+use crate::input::pointer::PointerShape;
 use crate::layout::LayoutEngine;
-#[cfg(windows)]
-use crate::pointer::win32::apply_win32_cursor;
+use crate::render::draw_list::{DrawList, DrawRect};
+use crate::render::Win32GdiRenderer;
 use crate::script::ScriptEngine;
-use crate::tree::{ComputedLayout, UiNode};
-#[cfg(windows)]
-use crate::Win32GdiRenderer;
+use crate::tree::node::UiNode;
+use crate::tree::widgets::{ElementKind, TreeNodeItem};
 use std::collections::HashMap;
+
+#[cfg(windows)]
+use crate::input::win32::apply_win32_cursor;
 #[cfg(windows)]
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 #[cfg(windows)]
@@ -27,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub struct GuiContext {
     pub script_engine: ScriptEngine,
     pub layout_engine: LayoutEngine,
-    pub input_state: InputState,
+    pub input: InputContext,
     #[cfg(windows)]
     pub renderer: Win32GdiRenderer,
     pub assets: AssetManager,
@@ -55,7 +57,7 @@ impl GuiContext {
         Ok(Self {
             script_engine,
             layout_engine: LayoutEngine::new(),
-            input_state: InputState::new(),
+            input: InputContext::new(),
             #[cfg(windows)]
             renderer,
             assets,
@@ -75,11 +77,680 @@ impl GuiContext {
         if let Ok(tree) = self.script_engine.render_tree(state) {
             let _ = self.layout_engine.compute(&tree, width, height);
             self.layouts = self.layout_engine.layouts().clone();
-            self.current_draw_list = DrawListBuilder::build(&tree, &self.layouts);
+            self.current_draw_list = self.compile_draw_list(&tree);
             self.current_tree = Some(tree);
             true
         } else {
             false
+        }
+    }
+
+    /// Компиляция виртуального UI-дерева в плоский DrawList
+    pub fn compile_draw_list(&self, root: &UiNode) -> DrawList {
+        let mut dl = DrawList::new();
+        self.compile_node(root, &mut dl);
+        self.compile_popups_topmost(root, &mut dl);
+        dl
+    }
+
+    fn compile_node(&self, node: &UiNode, dl: &mut DrawList) {
+        if let Some(layout) = self.layouts.get(&node.id) {
+            let rect = DrawRect::new(layout.x, layout.y, layout.width, layout.height);
+            let radius = node.style.border_radius;
+
+            if node.style.background_color.is_some() || node.style.border_color.is_some() {
+                dl.add_rect(
+                    rect,
+                    radius,
+                    node.style.background_color.clone(),
+                    node.style.border_color.clone(),
+                    node.style.border_width,
+                );
+            }
+
+            match &node.kind {
+                ElementKind::Text {
+                    text,
+                    font_size,
+                    color,
+                    font,
+                    stroke,
+                } => {
+                    dl.add_text(
+                        text,
+                        rect,
+                        font.clone().or(node.style.font_family.clone()),
+                        *font_size,
+                        color.clone(),
+                        stroke.clone().or(node.style.text_stroke.clone()),
+                        false,
+                        false,
+                    );
+                }
+                ElementKind::Button { label, font, .. } => {
+                    dl.add_text(
+                        label,
+                        rect,
+                        font.clone().or(node.style.font_family.clone()),
+                        13.0,
+                        crate::core::Color::WHITE,
+                        node.style.text_stroke.clone(),
+                        true,
+                        true,
+                    );
+                }
+                ElementKind::Checkbox { label, checked, .. } => {
+                    let box_size = 18.0;
+                    let box_top = rect.y + (rect.height - box_size) / 2.0;
+                    let check_color = if *checked {
+                        crate::core::Color::rgba(0.941, 0.443, 0.522, 1.0)
+                    } else {
+                        crate::core::Color::rgba(0.13, 0.14, 0.16, 1.0)
+                    };
+                    dl.add_rect(
+                        DrawRect::new(rect.x, box_top, box_size, box_size),
+                        3.0,
+                        Some(check_color),
+                        Some(crate::core::Color::rgba(0.24, 0.25, 0.29, 1.0)),
+                        1.0,
+                    );
+
+                    if *checked {
+                        dl.add_text(
+                            "X",
+                            DrawRect::new(rect.x, box_top, box_size, box_size),
+                            None,
+                            11.0,
+                            crate::core::Color::WHITE,
+                            None,
+                            true,
+                            true,
+                        );
+                    }
+
+                    let label_rect = DrawRect::new(
+                        rect.x + box_size + 8.0,
+                        rect.y,
+                        rect.width - box_size - 8.0,
+                        rect.height,
+                    );
+                    dl.add_text(
+                        label,
+                        label_rect,
+                        node.style.font_family.clone(),
+                        13.0,
+                        crate::core::Color::rgba(0.92, 0.92, 0.94, 1.0),
+                        node.style.text_stroke.clone(),
+                        false,
+                        false,
+                    );
+                }
+                ElementKind::RadioButton { label, selected, .. } => {
+                    let circle_size = 16.0;
+                    let circle_top = rect.y + (rect.height - circle_size) / 2.0;
+                    let center = crate::render::DrawVec2::new(
+                        rect.x + circle_size / 2.0,
+                        circle_top + circle_size / 2.0,
+                    );
+
+                    dl.add_circle(
+                        center,
+                        circle_size / 2.0,
+                        Some(crate::core::Color::rgba(0.13, 0.14, 0.16, 1.0)),
+                        Some(crate::core::Color::rgba(0.35, 0.36, 0.42, 1.0)),
+                        1.0,
+                    );
+
+                    if *selected {
+                        dl.add_circle(
+                            center,
+                            4.0,
+                            Some(crate::core::Color::rgba(0.941, 0.443, 0.522, 1.0)),
+                            None,
+                            0.0,
+                        );
+                    }
+
+                    let label_rect = DrawRect::new(
+                        rect.x + circle_size + 8.0,
+                        rect.y,
+                        rect.width - circle_size - 8.0,
+                        rect.height,
+                    );
+                    dl.add_text(
+                        label,
+                        label_rect,
+                        node.style.font_family.clone(),
+                        13.0,
+                        crate::core::Color::rgba(0.92, 0.92, 0.94, 1.0),
+                        node.style.text_stroke.clone(),
+                        false,
+                        false,
+                    );
+                }
+                ElementKind::Slider { label, min, max, value, .. } => {
+                    let header_text = format!("{}: {:.1}", label, value);
+                    let label_rect = DrawRect::new(rect.x, rect.y, rect.width, 14.0);
+                    dl.add_text(
+                        header_text,
+                        label_rect,
+                        node.style.font_family.clone(),
+                        11.0,
+                        crate::core::Color::rgba(0.85, 0.86, 0.89, 1.0),
+                        None,
+                        false,
+                        false,
+                    );
+
+                    let track_top = rect.y + 16.0;
+                    let track_height = 8.0;
+                    dl.add_rect(
+                        DrawRect::new(rect.x, track_top, rect.width, track_height),
+                        4.0,
+                        Some(crate::core::Color::rgba(0.12, 0.13, 0.15, 1.0)),
+                        Some(crate::core::Color::rgba(0.20, 0.21, 0.25, 1.0)),
+                        1.0,
+                    );
+
+                    let ratio = ((*value - *min) / (*max - *min).max(0.001)).clamp(0.0, 1.0);
+                    let fill_w = (rect.width * ratio).max(6.0);
+                    dl.add_rect(
+                        DrawRect::new(rect.x, track_top, fill_w, track_height),
+                        4.0,
+                        Some(crate::core::Color::rgba(0.941, 0.443, 0.522, 1.0)),
+                        None,
+                        0.0,
+                    );
+                }
+                ElementKind::ColorPicker { label, color, .. } => {
+                    let box_w = 32.0;
+                    let box_h = 18.0;
+                    let box_top = rect.y + (rect.height - box_h) / 2.0;
+                    dl.add_rect(
+                        DrawRect::new(rect.x, box_top, box_w, box_h),
+                        3.0,
+                        Some(color.clone()),
+                        Some(crate::core::Color::WHITE),
+                        1.0,
+                    );
+
+                    let label_rect = DrawRect::new(
+                        rect.x + box_w + 8.0,
+                        rect.y,
+                        rect.width - box_w - 8.0,
+                        rect.height,
+                    );
+                    dl.add_text(
+                        label,
+                        label_rect,
+                        node.style.font_family.clone(),
+                        12.0,
+                        crate::core::Color::rgba(0.9, 0.9, 0.9, 1.0),
+                        None,
+                        false,
+                        false,
+                    );
+                }
+                ElementKind::ComboBox { label, items, selected_index, .. } => {
+                    let selected_text = items
+                        .get(*selected_index)
+                        .cloned()
+                        .unwrap_or_else(|| "Select...".to_string());
+                    dl.add_rect(
+                        rect,
+                        4.0,
+                        Some(crate::core::Color::rgba(0.14, 0.15, 0.18, 1.0)),
+                        Some(crate::core::Color::rgba(0.26, 0.28, 0.34, 1.0)),
+                        1.0,
+                    );
+
+                    let arrow_rect = DrawRect::new(rect.x + rect.width - 20.0, rect.y, 16.0, rect.height);
+                    dl.add_text(
+                        "v",
+                        arrow_rect,
+                        None,
+                        10.0,
+                        crate::core::Color::rgba(0.7, 0.72, 0.78, 1.0),
+                        None,
+                        true,
+                        false,
+                    );
+
+                    let val_rect = DrawRect::new(rect.x + 8.0, rect.y, rect.width - 32.0, rect.height);
+                    let display_val = if label.is_empty() {
+                        selected_text
+                    } else {
+                        format!("{}: {}", label, selected_text)
+                    };
+                    dl.add_text(
+                        display_val,
+                        val_rect,
+                        None,
+                        12.0,
+                        crate::core::Color::rgba(0.95, 0.95, 0.96, 1.0),
+                        None,
+                        false,
+                        false,
+                    );
+                }
+                ElementKind::SelectableList { items, selected_index, .. } => {
+                    let item_h = 22.0;
+                    for (i, item) in items.iter().enumerate() {
+                        let iy = rect.y + i as f32 * item_h;
+                        let is_sel = selected_index.map_or(false, |idx| idx == i);
+                        let bg = if is_sel {
+                            Some(crate::core::Color::rgba(0.941, 0.443, 0.522, 0.35))
+                        } else if i % 2 == 0 {
+                            Some(crate::core::Color::rgba(0.12, 0.13, 0.15, 1.0))
+                        } else {
+                            Some(crate::core::Color::rgba(0.10, 0.10, 0.12, 1.0))
+                        };
+                        dl.add_rect(DrawRect::new(rect.x, iy, rect.width, item_h), 2.0, bg, None, 0.0);
+                        let text_rect = DrawRect::new(rect.x + 6.0, iy, rect.width - 12.0, item_h);
+                        let col = if is_sel {
+                            crate::core::Color::rgba(0.98, 0.75, 0.80, 1.0)
+                        } else {
+                            crate::core::Color::rgba(0.85, 0.85, 0.88, 1.0)
+                        };
+                        dl.add_text(item, text_rect, None, 11.5, col, None, false, is_sel);
+                    }
+                }
+                ElementKind::ListBox { label, items, selected_index, visible_items, .. } => {
+                    let title_rect = DrawRect::new(rect.x, rect.y, rect.width, 16.0);
+                    dl.add_text(
+                        label,
+                        title_rect,
+                        None,
+                        11.0,
+                        crate::core::Color::rgba(0.85, 0.85, 0.88, 1.0),
+                        None,
+                        false,
+                        false,
+                    );
+
+                    let box_top = rect.y + 18.0;
+                    let item_h = 22.0;
+                    let box_h = *visible_items as f32 * item_h;
+                    dl.add_rect(
+                        DrawRect::new(rect.x, box_top, rect.width, box_h),
+                        4.0,
+                        Some(crate::core::Color::rgba(0.11, 0.115, 0.14, 1.0)),
+                        Some(crate::core::Color::rgba(0.24, 0.26, 0.32, 1.0)),
+                        1.0,
+                    );
+
+                    // Scissor Rect / Clipping для ListBox
+                    dl.push_clip_rect(DrawRect::new(rect.x, box_top, rect.width, box_h));
+
+                    for (i, item) in items.iter().take(*visible_items).enumerate() {
+                        let iy = box_top + i as f32 * item_h;
+                        let is_sel = selected_index.map_or(false, |idx| idx == i);
+                        if is_sel {
+                            dl.add_rect(
+                                DrawRect::new(rect.x + 2.0, iy + 1.0, rect.width - 4.0, item_h - 2.0),
+                                2.0,
+                                Some(crate::core::Color::rgba(0.941, 0.443, 0.522, 0.4)),
+                                None,
+                                0.0,
+                            );
+                        }
+                        let text_rect = DrawRect::new(rect.x + 8.0, iy, rect.width - 16.0, item_h);
+                        let col = if is_sel {
+                            crate::core::Color::rgba(0.98, 0.75, 0.80, 1.0)
+                        } else {
+                            crate::core::Color::rgba(0.86, 0.86, 0.89, 1.0)
+                        };
+                        dl.add_text(item, text_rect, None, 11.5, col, None, false, is_sel);
+                    }
+
+                    dl.pop_clip_rect();
+                }
+                ElementKind::InputText { label, value, placeholder, is_focused, .. } => {
+                    let has_focus = self.input.focused_text.as_ref().map_or(*is_focused, |f| f.node_id == node.id);
+                    let border_c = if has_focus {
+                        crate::core::Color::rgba(0.941, 0.443, 0.522, 1.0)
+                    } else {
+                        crate::core::Color::rgba(0.25, 0.27, 0.32, 1.0)
+                    };
+                    dl.add_rect(
+                        rect,
+                        4.0,
+                        Some(crate::core::Color::rgba(0.12, 0.13, 0.15, 1.0)),
+                        Some(border_c),
+                        1.0,
+                    );
+
+                    let current_text = if let Some(focus) = &self.input.focused_text {
+                        if focus.node_id == node.id {
+                            &focus.text
+                        } else {
+                            value
+                        }
+                    } else {
+                        value
+                    };
+
+                    let text_rect = DrawRect::new(rect.x + 8.0, rect.y, rect.width - 16.0, rect.height);
+                    if current_text.is_empty() && !has_focus {
+                        let ph = if label.is_empty() {
+                            placeholder.clone()
+                        } else {
+                            format!("{}: {}", label, placeholder)
+                        };
+                        dl.add_text(
+                            ph,
+                            text_rect,
+                            None,
+                            12.0,
+                            crate::core::Color::rgba(0.45, 0.46, 0.52, 1.0),
+                            None,
+                            false,
+                            false,
+                        );
+                    } else {
+                        let mut display_text = if label.is_empty() {
+                            current_text.clone()
+                        } else {
+                            format!("{}: {}", label, current_text)
+                        };
+                        if has_focus {
+                            display_text.push('|'); // Мигающая каретка ввода
+                        }
+                        dl.add_text(
+                            display_text,
+                            text_rect,
+                            None,
+                            12.0,
+                            crate::core::Color::rgba(0.95, 0.95, 0.96, 1.0),
+                            None,
+                            false,
+                            false,
+                        );
+                    }
+                }
+                ElementKind::InputNumber { label, value, format, .. } => {
+                    dl.add_rect(
+                        rect,
+                        4.0,
+                        Some(crate::core::Color::rgba(0.12, 0.13, 0.15, 1.0)),
+                        Some(crate::core::Color::rgba(0.25, 0.27, 0.32, 1.0)),
+                        1.0,
+                    );
+
+                    let btn_w = 20.0;
+                    let minus_rect = DrawRect::new(rect.x + rect.width - btn_w * 2.0, rect.y, btn_w, rect.height);
+                    dl.add_text(
+                        "-",
+                        minus_rect,
+                        None,
+                        13.0,
+                        crate::core::Color::rgba(0.7, 0.72, 0.78, 1.0),
+                        None,
+                        true,
+                        true,
+                    );
+
+                    let plus_rect = DrawRect::new(rect.x + rect.width - btn_w, rect.y, btn_w, rect.height);
+                    dl.add_text(
+                        "+",
+                        plus_rect,
+                        None,
+                        13.0,
+                        crate::core::Color::rgba(0.7, 0.72, 0.78, 1.0),
+                        None,
+                        true,
+                        true,
+                    );
+
+                    let val_str = if format.contains("%.") {
+                        format!("{:.2}", value)
+                    } else {
+                        format!("{:.0}", value)
+                    };
+                    let text_rect = DrawRect::new(rect.x + 8.0, rect.y, rect.width - btn_w * 2.0 - 4.0, rect.height);
+                    let display_val = if label.is_empty() {
+                        val_str
+                    } else {
+                        format!("{}: {}", label, val_str)
+                    };
+                    dl.add_text(
+                        display_val,
+                        text_rect,
+                        None,
+                        12.0,
+                        crate::core::Color::rgba(0.95, 0.95, 0.96, 1.0),
+                        None,
+                        false,
+                        false,
+                    );
+                }
+                ElementKind::Separator { label } => {
+                    let line_y = rect.y + rect.height / 2.0;
+                    if let Some(lbl) = label {
+                        let text_rect = DrawRect::new(rect.x + 4.0, rect.y, rect.width - 8.0, rect.height);
+                        dl.add_text(
+                            lbl,
+                            text_rect,
+                            None,
+                            11.0,
+                            crate::core::Color::rgba(0.941, 0.443, 0.522, 1.0),
+                            None,
+                            false,
+                            true,
+                        );
+                    } else {
+                        dl.add_line(
+                            crate::render::DrawVec2::new(rect.x, line_y),
+                            crate::render::DrawVec2::new(rect.x + rect.width, line_y),
+                            crate::core::Color::rgba(0.22, 0.23, 0.27, 1.0),
+                            1.0,
+                        );
+                    }
+                }
+                ElementKind::TreeView { items, .. } => {
+                    let mut curr_y = rect.y;
+                    self.compile_tree_view_items(items, rect.x, &mut curr_y, rect.width, 0, dl);
+                }
+                ElementKind::Table { headers, rows } => {
+                    let col_w = rect.width / headers.len().max(1) as f32;
+                    let mut curr_y = rect.y;
+
+                    dl.add_rect(
+                        DrawRect::new(rect.x, curr_y, rect.width, 22.0),
+                        3.0,
+                        Some(crate::core::Color::rgba(0.14, 0.15, 0.17, 1.0)),
+                        Some(crate::core::Color::rgba(0.22, 0.23, 0.27, 1.0)),
+                        1.0,
+                    );
+
+                    for (i, h) in headers.iter().enumerate() {
+                        let cell_rect = DrawRect::new(rect.x + i as f32 * col_w, curr_y, col_w, 22.0);
+                        dl.add_text(
+                            h,
+                            cell_rect,
+                            None,
+                            11.0,
+                            crate::core::Color::rgba(0.95, 0.50, 0.58, 1.0),
+                            None,
+                            true,
+                            true,
+                        );
+                    }
+                    curr_y += 24.0;
+
+                    for (row_idx, row) in rows.iter().enumerate() {
+                        let bg = if row_idx % 2 == 0 {
+                            crate::core::Color::rgba(0.11, 0.115, 0.13, 1.0)
+                        } else {
+                            crate::core::Color::rgba(0.09, 0.095, 0.11, 1.0)
+                        };
+                        dl.add_rect(DrawRect::new(rect.x, curr_y, rect.width, 20.0), 0.0, Some(bg), None, 0.0);
+
+                        for (i, cell) in row.iter().enumerate() {
+                            let cell_rect = DrawRect::new(rect.x + i as f32 * col_w + 4.0, curr_y, col_w - 8.0, 20.0);
+                            dl.add_text(
+                                cell,
+                                cell_rect,
+                                None,
+                                11.0,
+                                crate::core::Color::WHITE,
+                                None,
+                                false,
+                                false,
+                            );
+                        }
+                        curr_y += 21.0;
+                    }
+                }
+                ElementKind::Custom { type_name, payload, .. } => {
+                    dl.push(crate::render::DrawCmd::Custom {
+                        layout: rect,
+                        type_name: type_name.clone(),
+                        payload: payload.clone(),
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        for child in &node.children {
+            self.compile_node(child, dl);
+        }
+    }
+
+    fn compile_tree_view_items(
+        &self,
+        items: &[TreeNodeItem],
+        base_x: f32,
+        curr_y: &mut f32,
+        width: f32,
+        depth: usize,
+        dl: &mut DrawList,
+    ) {
+        let item_h = 22.0;
+        let indent = depth as f32 * 14.0;
+
+        for item in items {
+            let iy = *curr_y;
+            let has_children = !item.children.is_empty();
+
+            if item.is_selected {
+                dl.add_rect(
+                    DrawRect::new(base_x + indent, iy, width - indent, item_h),
+                    2.0,
+                    Some(crate::core::Color::rgba(0.941, 0.443, 0.522, 0.35)),
+                    None,
+                    0.0,
+                );
+            }
+
+            let arrow_icon = if has_children {
+                if item.is_expanded { "v " } else { "> " }
+            } else {
+                "• "
+            };
+
+            let label_rect = DrawRect::new(base_x + indent + 4.0, iy, width - indent - 4.0, item_h);
+            let text_to_draw = format!("{}{}", arrow_icon, item.label);
+            let color = if item.is_selected {
+                crate::core::Color::rgba(0.98, 0.75, 0.80, 1.0)
+            } else {
+                crate::core::Color::rgba(0.88, 0.88, 0.91, 1.0)
+            };
+
+            dl.add_text(text_to_draw, label_rect, None, 11.5, color, None, false, item.is_selected);
+            *curr_y += item_h;
+
+            if item.is_expanded && has_children {
+                self.compile_tree_view_items(&item.children, base_x, curr_y, width, depth + 1, dl);
+            }
+        }
+    }
+
+    fn compile_popups_topmost(&self, node: &UiNode, dl: &mut DrawList) {
+        if let Some(layout) = self.layouts.get(&node.id) {
+            match &node.kind {
+                ElementKind::ComboBox { items, selected_index, is_open: true, .. } => {
+                    let px = layout.x;
+                    let py = layout.y + layout.height + 2.0;
+                    let pw = layout.width;
+                    let item_h = 24.0;
+                    let ph = (items.len() as f32 * item_h + 4.0).max(item_h + 4.0);
+
+                    dl.add_rect(
+                        DrawRect::new(px, py, pw, ph),
+                        4.0,
+                        Some(crate::core::Color::rgba(0.12, 0.13, 0.16, 1.0)),
+                        Some(crate::core::Color::rgba(0.28, 0.30, 0.36, 1.0)),
+                        1.0,
+                    );
+
+                    for (i, item) in items.iter().enumerate() {
+                        let iy = py + 2.0 + i as f32 * item_h;
+                        let is_sel = i == *selected_index;
+                        if is_sel {
+                            dl.add_rect(
+                                DrawRect::new(px + 2.0, iy, pw - 4.0, item_h),
+                                2.0,
+                                Some(crate::core::Color::rgba(0.941, 0.443, 0.522, 0.35)),
+                                None,
+                                0.0,
+                            );
+                        }
+                        let text_rect = DrawRect::new(px + 8.0, iy, pw - 16.0, item_h);
+                        let col = if is_sel {
+                            crate::core::Color::rgba(0.96, 0.70, 0.75, 1.0)
+                        } else {
+                            crate::core::Color::rgba(0.88, 0.88, 0.90, 1.0)
+                        };
+                        dl.add_text(item, text_rect, None, 12.0, col, None, false, is_sel);
+                    }
+                }
+                ElementKind::Tooltip { text, is_visible: true } => {
+                    let px = layout.x;
+                    let py = layout.y - 28.0;
+                    let pw = layout.width.max(60.0);
+                    let ph = 24.0;
+                    dl.add_rect(
+                        DrawRect::new(px, py, pw, ph),
+                        4.0,
+                        Some(crate::core::Color::rgba(0.08, 0.08, 0.10, 0.95)),
+                        Some(crate::core::Color::rgba(0.35, 0.36, 0.42, 1.0)),
+                        1.0,
+                    );
+                    let text_rect = DrawRect::new(px + 6.0, py, pw - 12.0, ph);
+                    dl.add_text(text, text_rect, None, 11.0, crate::core::Color::rgba(0.95, 0.95, 0.96, 1.0), None, true, false);
+                }
+                ElementKind::Popup(cfg) if cfg.is_open => {
+                    let px = cfg.x.unwrap_or(layout.x);
+                    let py = cfg.y.unwrap_or(layout.y + layout.height + 4.0);
+                    dl.add_rect(
+                        DrawRect::new(px, py, cfg.width, cfg.height),
+                        6.0,
+                        Some(crate::core::Color::rgba(0.09, 0.095, 0.11, 1.0)),
+                        Some(crate::core::Color::rgba(0.24, 0.25, 0.30, 1.0)),
+                        1.5,
+                    );
+                    if let Some(title) = &cfg.title {
+                        let header_rect = DrawRect::new(px + 12.0, py + 8.0, cfg.width - 24.0, 18.0);
+                        dl.add_text(
+                            title,
+                            header_rect,
+                            None,
+                            13.0,
+                            crate::core::Color::rgba(0.95, 0.50, 0.58, 1.0),
+                            None,
+                            false,
+                            true,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for child in &node.children {
+            self.compile_popups_topmost(child, dl);
         }
     }
 
@@ -97,6 +768,18 @@ impl GuiContext {
     #[cfg(windows)]
     pub fn render_custom_draw_list(&self, hdc: HDC, custom_draw_list: &DrawList) {
         self.renderer.render_draw_list(hdc, &self.assets, custom_draw_list);
+    }
+
+    #[cfg(windows)]
+    pub fn handle_char(&mut self, hwnd: HWND, c: char) {
+        let actions = self.input.handle_char(c);
+        self.execute_ui_actions(hwnd, actions);
+    }
+
+    #[cfg(windows)]
+    pub fn handle_key_down(&mut self, hwnd: HWND, vk_code: u32) {
+        let actions = self.input.handle_key_down(vk_code);
+        self.execute_ui_actions(hwnd, actions);
     }
 
     /// Обработка сообщений Windows (Win32 WndProc dispatcher)
@@ -121,9 +804,9 @@ impl GuiContext {
                 let my = (pt.y - wnd_rect.top) as f32;
 
                 let shape = if let Some(tree) = &self.current_tree {
-                    self.input_state.resolve_cursor(tree, &self.layouts, mx, my)
+                    self.input.resolve_cursor(tree, &self.layouts, mx, my)
                 } else {
-                    crate::pointer::PointerShape::Default
+                    PointerShape::Default
                 };
 
                 apply_win32_cursor(shape);
@@ -134,7 +817,7 @@ impl GuiContext {
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
 
                 if let Some(tree) = &self.current_tree {
-                    let actions = self.input_state.handle_mouse_down(x, y, tree, &self.layouts);
+                    let actions = self.input.handle_mouse_down(x, y, tree, &self.layouts);
                     self.execute_ui_actions(hwnd, actions);
                 }
                 Some(LRESULT(0))
@@ -143,12 +826,12 @@ impl GuiContext {
                 let x = (lparam.0 & 0xFFFF) as i16 as f32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
 
-                let actions = self.input_state.handle_mouse_move(x, y, &self.layouts);
+                let actions = self.input.handle_mouse_move(x, y, &self.layouts);
                 self.execute_ui_actions(hwnd, actions);
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP => {
-                let actions = self.input_state.handle_mouse_up();
+                let actions = self.input.handle_mouse_up();
                 self.execute_ui_actions(hwnd, actions);
                 Some(LRESULT(0))
             }
@@ -163,7 +846,6 @@ impl GuiContext {
                 UiAction::TriggerEvent { event, payload } => {
                     let _ = self.script_engine.trigger_event(&event, &payload);
                 }
-                UiAction::StartDrag(_) => {}
                 UiAction::CaptureMouse => unsafe {
                     SetCapture(hwnd);
                 },

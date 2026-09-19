@@ -3,20 +3,20 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum PointerShape {
     #[default]
-    Default,     // Обычная стрелка (Arrow)
-    Hand,        // Рука/указатель для кнопок и ссылок
-    Text,        // I-Beam курсор для ввода текста
-    Crosshair,   // Перекрестие
-    Wait,        // Песочные часы / Загрузка (Wait / Hourglass)
-    Progress,    // Стрелка с индикатором загрузки (AppStarting)
-    NotAllowed,  // Запрещено / недоступно (No)
-    SizeAll,     // Перемещение (Move)
-    SizeNS,      // Вертикальный ресайз
-    SizeWE,      // Горизонтальный ресайз
-    SizeNESW,    // Диагональный ресайз
-    SizeNWSE,    // Диагональный ресайз
-    Help,        // Справка / вопросительный знак
-    None,        // Скрытый курсор
+    Default,
+    Hand,
+    Text,
+    Crosshair,
+    Wait,
+    Progress,
+    NotAllowed,
+    SizeAll,
+    SizeNS,
+    SizeWE,
+    SizeNESW,
+    SizeNWSE,
+    Help,
+    None,
 }
 
 impl PointerShape {
@@ -90,8 +90,6 @@ pub mod win32 {
         unsafe { LoadCursorW(None, cursor_id).unwrap_or(HCURSOR(std::ptr::null_mut())) }
     }
 
-    /// Установить текущий указатель Windows.
-    /// Возвращает предыдущий дескриптор курсора.
     pub fn apply_win32_cursor(shape: PointerShape) -> HCURSOR {
         if shape == PointerShape::None {
             unsafe { SetCursor(None) }

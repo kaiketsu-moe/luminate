@@ -1,21 +1,18 @@
-use crate::tree::{Color, TextStroke};
+use crate::core::Color;
+use crate::tree::node::TextStroke;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Rect {
+pub struct DrawRect {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
 }
 
-impl Rect {
+impl DrawRect {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self { x, y, width, height }
-    }
-
-    pub fn contains(&self, px: f32, py: f32) -> bool {
-        px >= self.x && px <= (self.x + self.width) && py >= self.y && py <= (self.y + self.height)
     }
 
     pub fn right(&self) -> f32 {
@@ -28,54 +25,44 @@ impl Rect {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Vec2 {
+pub struct DrawVec2 {
     pub x: f32,
     pub y: f32,
 }
 
-impl Vec2 {
+impl DrawVec2 {
     pub fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
 }
 
-/// Атомарная команда рендеринга (Draw Command)
 #[derive(Debug, Clone)]
 pub enum DrawCmd {
-    /// Ограничивающий прямоугольник (Scissor Rect / Clipping)
-    PushClipRect(Rect),
+    PushClipRect(DrawRect),
     PopClipRect,
-
-    /// Прямоугольник / Прямоугольник со скруглением
     Rect {
-        rect: Rect,
+        rect: DrawRect,
         radius: f32,
         fill: Option<Color>,
         border: Option<Color>,
         border_width: f32,
     },
-
-    /// Отрезок линии (для ESP скелетов, трассеров, сепараторов)
     Line {
-        p1: Vec2,
-        p2: Vec2,
+        p1: DrawVec2,
+        p2: DrawVec2,
         color: Color,
         thickness: f32,
     },
-
-    /// Круг / Точка (для RadioButton, суставов костей ESP)
     Circle {
-        center: Vec2,
+        center: DrawVec2,
         radius: f32,
         fill: Option<Color>,
         border: Option<Color>,
         border_width: f32,
     },
-
-    /// Текстовая надпись
     Text {
         text: String,
-        rect: Rect,
+        rect: DrawRect,
         font: Option<String>,
         font_size: f32,
         color: Color,
@@ -83,16 +70,13 @@ pub enum DrawCmd {
         center: bool,
         bold: bool,
     },
-
-    /// Пользовательская отрисовка
     Custom {
-        layout: Rect,
+        layout: DrawRect,
         type_name: String,
         payload: serde_json::Value,
     },
 }
 
-/// Список команд отрисовки, генерируемый из UI-дерева или напрямую из игрового кода ESP
 #[derive(Debug, Default, Clone)]
 pub struct DrawList {
     pub commands: Vec<DrawCmd>,
@@ -115,7 +99,7 @@ impl DrawList {
 
     pub fn add_rect(
         &mut self,
-        rect: Rect,
+        rect: DrawRect,
         radius: f32,
         fill: Option<Color>,
         border: Option<Color>,
@@ -130,7 +114,7 @@ impl DrawList {
         });
     }
 
-    pub fn add_line(&mut self, p1: Vec2, p2: Vec2, color: Color, thickness: f32) {
+    pub fn add_line(&mut self, p1: DrawVec2, p2: DrawVec2, color: Color, thickness: f32) {
         self.commands.push(DrawCmd::Line {
             p1,
             p2,
@@ -141,7 +125,7 @@ impl DrawList {
 
     pub fn add_circle(
         &mut self,
-        center: Vec2,
+        center: DrawVec2,
         radius: f32,
         fill: Option<Color>,
         border: Option<Color>,
@@ -159,7 +143,7 @@ impl DrawList {
     pub fn add_text(
         &mut self,
         text: impl Into<String>,
-        rect: Rect,
+        rect: DrawRect,
         font: Option<String>,
         font_size: f32,
         color: Color,
@@ -179,7 +163,7 @@ impl DrawList {
         });
     }
 
-    pub fn push_clip_rect(&mut self, rect: Rect) {
+    pub fn push_clip_rect(&mut self, rect: DrawRect) {
         self.commands.push(DrawCmd::PushClipRect(rect));
     }
 

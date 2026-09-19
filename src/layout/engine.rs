@@ -1,6 +1,8 @@
+use crate::core::geom::ComputedLayout;
+use crate::tree::node::{FlexDirection, NodeStyle, UiNode};
+use crate::tree::widgets::{ElementKind, TreeNodeItem};
 use std::collections::HashMap;
 use taffy::prelude::*;
-use crate::tree::{ComputedLayout, ElementKind, FlexDirection, NodeStyle, UiNode};
 
 pub struct LayoutEngine {
     taffy: TaffyTree<()>,
@@ -47,7 +49,7 @@ impl LayoutEngine {
         self.taffy.new_with_children(style, &child_ids)
     }
 
-    fn count_tree_visible_items(items: &[crate::tree::TreeNodeItem]) -> usize {
+    fn count_tree_visible_items(items: &[TreeNodeItem]) -> usize {
         let mut count = 0;
         for item in items {
             count += 1;

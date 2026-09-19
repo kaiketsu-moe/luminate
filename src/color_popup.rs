@@ -1,6 +1,6 @@
 use crate::assets::AssetManager;
-use crate::tree::Color;
-use crate::Win32GdiRenderer;
+use crate::core::Color;
+use crate::render::Win32GdiRenderer;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC, HGDIOBJ};
 
