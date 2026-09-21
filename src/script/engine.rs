@@ -24,6 +24,7 @@ pub struct ScriptEngine {
     assets: AssetManager,
     custom_registry: CustomElementRegistry,
     mode: Arc<RwLock<EngineMode>>,
+    dpi_scale: Arc<RwLock<f32>>,
 }
 
 impl ScriptEngine {
@@ -53,8 +54,9 @@ impl ScriptEngine {
         let lua = Lua::new();
         let commands = Arc::new(RwLock::new(HashMap::new()));
         let mode_lock = Arc::new(RwLock::new(mode));
+        let dpi_scale = Arc::new(RwLock::new(1.0));
 
-        Self::setup_globals_in_lua(&lua, &commands, &assets, mode)?;
+        Self::setup_globals_in_lua(&lua, &commands, &assets, mode, &dpi_scale)?;
 
         let inner = Arc::new(RwLock::new(ScriptEngineInner {
             lua,
@@ -67,7 +69,22 @@ impl ScriptEngine {
             assets,
             custom_registry,
             mode: mode_lock,
+            dpi_scale,
         })
+    }
+
+    pub fn dpi_scale(&self) -> f32 {
+        *self.dpi_scale.read()
+    }
+
+    pub fn set_dpi_scale(&self, scale: f32) {
+        let valid_scale = scale.max(0.5);
+        *self.dpi_scale.write() = valid_scale;
+        let inner = self.inner.read();
+        let _ = inner.lua.globals().set("__DPI_SCALE__", valid_scale);
+        if let Ok(engine_tbl) = inner.lua.globals().get::<Table>("engine") {
+            let _ = engine_tbl.set("dpi_scale", valid_scale);
+        }
     }
 
     pub fn mode(&self) -> EngineMode {
@@ -102,6 +119,7 @@ impl ScriptEngine {
         commands: &Arc<RwLock<HashMap<String, NativeHandler>>>,
         assets: &AssetManager,
         mode: EngineMode,
+        dpi_scale: &Arc<RwLock<f32>>,
     ) -> Result<()> {
         let globals = lua.globals();
 
@@ -204,6 +222,18 @@ impl ScriptEngine {
             Ok(())
         })?;
         engine_table.set("log", log_fn)?;
+
+        // 7. DPI Scaling helpers
+        globals.set("__DPI_SCALE__", *dpi_scale.read())?;
+        engine_table.set("dpi_scale", *dpi_scale.read())?;
+
+        let dpi_get = dpi_scale.clone();
+        let get_dpi_fn = lua.create_function(move |_, ()| Ok(*dpi_get.read()))?;
+        engine_table.set("get_dpi_scale", get_dpi_fn)?;
+
+        let dpi_calc = dpi_scale.clone();
+        let scale_fn = lua.create_function(move |_, val: f32| Ok(val * *dpi_calc.read()))?;
+        engine_table.set("scale", scale_fn)?;
 
         globals.set("engine", engine_table)?;
         lua.load(UI_DSL).exec()?;
@@ -344,7 +374,7 @@ impl ScriptEngine {
         // 3. Compile in a fresh Lua VM
         let new_lua = Lua::new();
         let mode = *self.mode.read();
-        Self::setup_globals_in_lua(&new_lua, &self.commands, &self.assets, mode)?;
+        Self::setup_globals_in_lua(&new_lua, &self.commands, &self.assets, mode, &self.dpi_scale)?;
 
         // Execute new script — if it fails, error is returned here, keeping current VM untouched!
         new_lua.load(new_script).exec()?;

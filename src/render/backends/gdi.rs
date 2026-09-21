@@ -51,6 +51,7 @@ pub struct Win32GdiRenderer {
     pub font_cache: Arc<RwLock<FontCache>>,
     pub image_cache: Arc<RwLock<ImageCache>>,
     pub custom_registry: CustomElementRegistry,
+    pub dpi_scale: f32,
 }
 
 unsafe impl Send for Win32GdiRenderer {}
@@ -63,6 +64,7 @@ impl Win32GdiRenderer {
             font_cache: Arc::new(RwLock::new(FontCache::new())),
             image_cache: Arc::new(RwLock::new(ImageCache::new())),
             custom_registry: CustomElementRegistry::new(),
+            dpi_scale: 1.0,
         }
     }
 
@@ -72,7 +74,16 @@ impl Win32GdiRenderer {
             font_cache: Arc::new(RwLock::new(FontCache::new())),
             image_cache: Arc::new(RwLock::new(ImageCache::new())),
             custom_registry: registry,
+            dpi_scale: 1.0,
         }
+    }
+
+    pub fn set_dpi_scale(&mut self, scale: f32) {
+        self.dpi_scale = scale.max(0.5);
+    }
+
+    pub fn dpi_scale(&self) -> f32 {
+        self.dpi_scale
     }
 
     pub fn compile_draw_list(
@@ -229,7 +240,8 @@ impl Win32GdiRenderer {
     ) {
         unsafe {
             SetBkMode(hdc, TRANSPARENT);
-            let hfont = self.font_cache.write().get_or_create_font(assets, font, font_size, bold);
+            let scaled_font_size = (font_size * self.dpi_scale).round();
+            let hfont = self.font_cache.write().get_or_create_font(assets, font, scaled_font_size, bold);
             let old_font = SelectObject(hdc, HGDIOBJ(hfont.0));
 
             let mut wide_text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();

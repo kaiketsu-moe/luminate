@@ -1,4 +1,4 @@
-use crate::core::geom::ComputedLayout;
+use crate::core::geom::{ComputedLayout, ResizeEdge};
 use crate::core::Color;
 use crate::input::drag::{ActiveDrag, DragManager};
 use crate::input::hit_test::{hit_test, hit_test_cursor, HitAction};
@@ -222,6 +222,27 @@ impl InputContext {
                     self.drag.start(drag, x, y);
                     actions.push(UiAction::CaptureMouse);
                 }
+                HitAction::ResizeStart {
+                    node_id,
+                    edge,
+                    on_resize,
+                    min_width,
+                    min_height,
+                    initial_layout,
+                } => {
+                    let drag = ActiveDrag::ResizeWindow {
+                        node_id,
+                        edge,
+                        on_resize_event: on_resize,
+                        min_width,
+                        min_height,
+                        initial_layout,
+                        start_x: x,
+                        start_y: y,
+                    };
+                    self.drag.start(drag, x, y);
+                    actions.push(UiAction::CaptureMouse);
+                }
             }
         }
         actions
@@ -245,6 +266,64 @@ impl InputContext {
                     actions.push(UiAction::TriggerEvent {
                         event: "move_window".to_string(),
                         payload: json!({ "dx": dx, "dy": dy }),
+                    });
+                    actions.push(UiAction::Repaint);
+                }
+                ActiveDrag::ResizeWindow {
+                    node_id,
+                    edge,
+                    on_resize_event,
+                    min_width,
+                    min_height,
+                    initial_layout,
+                    start_x,
+                    start_y,
+                } => {
+                    let total_dx = x - *start_x;
+                    let total_dy = y - *start_y;
+
+                    let mut new_x = initial_layout.x;
+                    let mut new_y = initial_layout.y;
+                    let mut new_w = initial_layout.width;
+                    let mut new_h = initial_layout.height;
+
+                    match edge {
+                        ResizeEdge::Right | ResizeEdge::TopRight | ResizeEdge::BottomRight => {
+                            new_w = (initial_layout.width + total_dx).max(*min_width);
+                        }
+                        ResizeEdge::Left | ResizeEdge::TopLeft | ResizeEdge::BottomLeft => {
+                            let raw_w = initial_layout.width - total_dx;
+                            new_w = raw_w.max(*min_width);
+                            new_x = initial_layout.x + (initial_layout.width - new_w);
+                        }
+                        _ => {}
+                    }
+
+                    match edge {
+                        ResizeEdge::Bottom | ResizeEdge::BottomLeft | ResizeEdge::BottomRight => {
+                            new_h = (initial_layout.height + total_dy).max(*min_height);
+                        }
+                        ResizeEdge::Top | ResizeEdge::TopLeft | ResizeEdge::TopRight => {
+                            let raw_h = initial_layout.height - total_dy;
+                            new_h = raw_h.max(*min_height);
+                            new_y = initial_layout.y + (initial_layout.height - new_h);
+                        }
+                        _ => {}
+                    }
+
+                    actions.push(UiAction::TriggerEvent {
+                        event: on_resize_event.clone(),
+                        payload: json!({
+                            "node_id": node_id,
+                            "x": new_x,
+                            "y": new_y,
+                            "width": new_w,
+                            "height": new_h,
+                            "w": new_w,
+                            "h": new_h,
+                            "dx": total_dx,
+                            "dy": total_dy,
+                        }),
                     });
                     actions.push(UiAction::Repaint);
                 }

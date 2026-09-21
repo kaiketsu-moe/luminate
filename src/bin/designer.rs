@@ -105,6 +105,9 @@ fn resolve_script_path() -> PathBuf {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    luminate::platform::enable_dpi_awareness();
+
     println!("=== Lua GUI Live Designer & Preview Tool (GuiContext with HMR) ===");
 
     let assets_dir = resolve_assets_dir();
@@ -169,6 +172,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::as_ptr(&shared) as isize);
         let _ = ShowWindow(hwnd, SW_SHOW);
+    }
+
+    #[cfg(windows)]
+    {
+        let dpi_scale = luminate::platform::get_dpi_scale_for_window(hwnd);
+        println!("[DPI] Initial scale: {:.2} ({:.0}%)", dpi_scale, dpi_scale * 100.0);
+        shared.gui.lock().set_dpi_scale(dpi_scale);
     }
 
     let shared_worker = shared.clone();

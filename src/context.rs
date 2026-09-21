@@ -45,6 +45,7 @@ pub struct GuiContext {
     pub mode: EngineMode,
     pub entrypoint_path: Option<PathBuf>,
     pub hmr_watcher: Option<HmrWatcher>,
+    pub dpi_scale: f32,
 }
 
 impl GuiContext {
@@ -86,7 +87,20 @@ impl GuiContext {
             mode,
             entrypoint_path: None,
             hmr_watcher: None,
+            dpi_scale: 1.0,
         })
+    }
+
+    pub fn dpi_scale(&self) -> f32 {
+        self.dpi_scale
+    }
+
+    pub fn set_dpi_scale(&mut self, scale: f32) {
+        let valid = scale.max(0.5);
+        self.dpi_scale = valid;
+        #[cfg(windows)]
+        self.renderer.set_dpi_scale(valid);
+        self.script_engine.set_dpi_scale(valid);
     }
 
     pub fn mode(&self) -> EngineMode {
@@ -930,10 +944,33 @@ impl GuiContext {
         &mut self,
         hwnd: HWND,
         msg: u32,
-        _wparam: WPARAM,
+        wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<LRESULT> {
         match msg {
+            windows::Win32::UI::WindowsAndMessaging::WM_DPICHANGED => {
+                let new_dpi_x = (wparam.0 & 0xFFFF) as u32;
+                let new_scale = new_dpi_x as f32 / 96.0;
+                self.set_dpi_scale(new_scale);
+
+                let rect_ptr = lparam.0 as *const windows::Win32::Foundation::RECT;
+                if !rect_ptr.is_null() {
+                    let r = unsafe { &*rect_ptr };
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                            hwnd,
+                            None,
+                            r.left,
+                            r.top,
+                            r.right - r.left,
+                            r.bottom - r.top,
+                            windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
+                                | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+                        );
+                    }
+                }
+                Some(LRESULT(0))
+            }
             WM_ERASEBKGND => Some(LRESULT(1)),
             WM_SETCURSOR => {
                 // lparam LOWORD - это hit-test код (HTCLIENT, HTLEFT, HTRIGHT, HTCAPTION и т.д.)

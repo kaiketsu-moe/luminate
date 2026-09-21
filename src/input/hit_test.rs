@@ -1,4 +1,4 @@
-use crate::core::geom::ComputedLayout;
+use crate::core::geom::{ComputedLayout, ResizeEdge};
 use crate::input::pointer::PointerShape;
 use crate::tree::node::UiNode;
 use crate::tree::widgets::ElementKind;
@@ -21,6 +21,14 @@ pub enum HitAction {
     InputTextFocus { on_change: Option<String>, node_id: String, initial_text: String },
     TreeViewToggle { on_toggle: String, node_id: String },
     DraggableWindow,
+    ResizeStart {
+        node_id: String,
+        edge: ResizeEdge,
+        on_resize: String,
+        min_width: f32,
+        min_height: f32,
+        initial_layout: ComputedLayout,
+    },
 }
 
 pub fn hit_test(
@@ -231,12 +239,65 @@ fn hit_test_node(
                 _ => {}
             }
 
+            if node.resizable {
+                if let Some(edge) = detect_resize_edge(layout, mx, my) {
+                    return Some(HitAction::ResizeStart {
+                        node_id: node.id.clone(),
+                        edge,
+                        on_resize: node.on_resize.clone().unwrap_or_else(|| "resize_window".to_string()),
+                        min_width: node.min_width,
+                        min_height: node.min_height,
+                        initial_layout: *layout,
+                    });
+                }
+            }
+
             if node.draggable {
                 return Some(HitAction::DraggableWindow);
             }
         }
     }
     None
+}
+
+/// Определение края или угла ресайза по координатам мыши
+pub fn detect_resize_edge(layout: &ComputedLayout, mx: f32, my: f32) -> Option<ResizeEdge> {
+    const GRIP: f32 = 8.0;
+    const TOL: f32 = 4.0; // допуск снаружи рамки окна
+
+    let min_x = layout.x - TOL;
+    let max_x = layout.x + layout.width + TOL;
+    let min_y = layout.y - TOL;
+    let max_y = layout.y + layout.height + TOL;
+
+    if mx < min_x || mx > max_x || my < min_y || my > max_y {
+        return None;
+    }
+
+    let near_left = mx <= layout.x + GRIP;
+    let near_right = mx >= layout.x + layout.width - GRIP;
+    let near_top = my <= layout.y + GRIP;
+    let near_bottom = my >= layout.y + layout.height - GRIP;
+
+    if near_top && near_left {
+        Some(ResizeEdge::TopLeft)
+    } else if near_top && near_right {
+        Some(ResizeEdge::TopRight)
+    } else if near_bottom && near_left {
+        Some(ResizeEdge::BottomLeft)
+    } else if near_bottom && near_right {
+        Some(ResizeEdge::BottomRight)
+    } else if near_left {
+        Some(ResizeEdge::Left)
+    } else if near_right {
+        Some(ResizeEdge::Right)
+    } else if near_top {
+        Some(ResizeEdge::Top)
+    } else if near_bottom {
+        Some(ResizeEdge::Bottom)
+    } else {
+        None
+    }
 }
 
 fn hit_test_tree_view(
@@ -307,6 +368,12 @@ pub fn hit_test_cursor(
                     return Some(PointerShape::Hand);
                 }
                 _ => {}
+            }
+
+            if node.resizable {
+                if let Some(edge) = detect_resize_edge(layout, mx, my) {
+                    return Some(edge.to_pointer_shape());
+                }
             }
 
             if node.draggable {

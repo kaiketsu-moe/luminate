@@ -35,6 +35,10 @@ pub const UI_DSL: &str = r#"
             id = props.id or "window",
             class = props.class,
             draggable = (props.draggable ~= nil and props.draggable) or false,
+            resizable = (props.resizable ~= nil and props.resizable) or false,
+            min_width = props.min_width or st.min_width or 120.0,
+            min_height = props.min_height or st.min_height or 80.0,
+            on_resize = props.on_resize or st.on_resize or "resize_window",
             kind = "Container",
             style = {
                 x = props.x or st.x,
@@ -64,6 +68,10 @@ pub const UI_DSL: &str = r#"
             id = props.id or "container",
             class = props.class,
             draggable = props.draggable or false,
+            resizable = props.resizable or false,
+            min_width = props.min_width or st.min_width or 60.0,
+            min_height = props.min_height or st.min_height or 40.0,
+            on_resize = props.on_resize or st.on_resize or "resize_window",
             kind = "Container",
             style = {
                 x = props.x or st.x,

@@ -16,7 +16,7 @@ pub mod tree;
 // Реэкспорт основных типов для пользователей крейта
 pub use assets::AssetManager;
 pub use context::GuiContext;
-pub use core::{Color, ComputedLayout, EngineMode, Padding, Rect, Vec2};
+pub use core::{Color, ComputedLayout, EngineMode, Padding, Rect, ResizeEdge, Vec2};
 pub use custom::CustomElementRegistry;
 pub use hmr::{HmrWatcher, HmrWorkerHandle};
 pub use input::{ActiveDrag, InputContext, PointerShape, UiAction};
@@ -436,5 +436,111 @@ mod tests {
             matches!(cmd, DrawCmd::Image { src, rect, border_radius, .. } if src == "test/logo.png" && rect.width == 64.0 && *border_radius == 8.0)
         });
         assert!(has_image_cmd, "DrawList must contain DrawCmd::Image with correct parameters");
+    }
+
+    #[test]
+    fn test_resize_all_edges_and_corners() {
+        use crate::input::hit_test::{detect_resize_edge, hit_test, hit_test_cursor, HitAction};
+
+        let layout = ComputedLayout { x: 100.0, y: 100.0, width: 400.0, height: 300.0 };
+
+        // 1. Проверка детекции всех 8 зон ресайза (4 края + 4 угла)
+        // Top-Left corner (102, 102)
+        let edge_tl = detect_resize_edge(&layout, 102.0, 102.0);
+        assert_eq!(edge_tl, Some(ResizeEdge::TopLeft));
+        assert_eq!(edge_tl.unwrap().to_pointer_shape(), PointerShape::SizeNWSE);
+
+        // Top-Right corner (498, 102)
+        let edge_tr = detect_resize_edge(&layout, 498.0, 102.0);
+        assert_eq!(edge_tr, Some(ResizeEdge::TopRight));
+        assert_eq!(edge_tr.unwrap().to_pointer_shape(), PointerShape::SizeNESW);
+
+        // Bottom-Left corner (102, 398)
+        let edge_bl = detect_resize_edge(&layout, 102.0, 398.0);
+        assert_eq!(edge_bl, Some(ResizeEdge::BottomLeft));
+        assert_eq!(edge_bl.unwrap().to_pointer_shape(), PointerShape::SizeNESW);
+
+        // Bottom-Right corner (498, 398)
+        let edge_br = detect_resize_edge(&layout, 498.0, 398.0);
+        assert_eq!(edge_br, Some(ResizeEdge::BottomRight));
+        assert_eq!(edge_br.unwrap().to_pointer_shape(), PointerShape::SizeNWSE);
+
+        // Left edge (102, 250)
+        let edge_l = detect_resize_edge(&layout, 102.0, 250.0);
+        assert_eq!(edge_l, Some(ResizeEdge::Left));
+        assert_eq!(edge_l.unwrap().to_pointer_shape(), PointerShape::SizeWE);
+
+        // Right edge (498, 250)
+        let edge_r = detect_resize_edge(&layout, 498.0, 250.0);
+        assert_eq!(edge_r, Some(ResizeEdge::Right));
+        assert_eq!(edge_r.unwrap().to_pointer_shape(), PointerShape::SizeWE);
+
+        // Top edge (300, 102)
+        let edge_t = detect_resize_edge(&layout, 300.0, 102.0);
+        assert_eq!(edge_t, Some(ResizeEdge::Top));
+        assert_eq!(edge_t.unwrap().to_pointer_shape(), PointerShape::SizeNS);
+
+        // Bottom edge (300, 398)
+        let edge_b = detect_resize_edge(&layout, 300.0, 398.0);
+        assert_eq!(edge_b, Some(ResizeEdge::Bottom));
+        assert_eq!(edge_b.unwrap().to_pointer_shape(), PointerShape::SizeNS);
+
+        // Center (250, 250) - не край ресайза!
+        let edge_center = detect_resize_edge(&layout, 250.0, 250.0);
+        assert_eq!(edge_center, None);
+
+        // 2. Интеграция с деревом UiNode и hit_test
+        let mut window_node = UiNode::new("resizable_window", ElementKind::Container);
+        window_node.resizable = true;
+        window_node.draggable = true;
+        window_node.min_width = 150.0;
+        window_node.min_height = 100.0;
+
+        let mut layouts = HashMap::new();
+        layouts.insert("resizable_window".into(), layout);
+
+        // Клик по правому краю
+        let hit = hit_test(&window_node, &layouts, 498.0, 250.0);
+        assert!(matches!(hit, Some(HitAction::ResizeStart { edge: ResizeEdge::Right, .. })));
+
+        // Курсор над правым краем
+        let cursor = hit_test_cursor(&window_node, &layouts, 498.0, 250.0);
+        assert_eq!(cursor, Some(PointerShape::SizeWE));
+
+        // 3. Проверка перетаскивания и ресайза через InputContext
+        let mut input = InputContext::new();
+        let down_actions = input.handle_mouse_down(498.0, 250.0, &window_node, &layouts);
+        assert!(down_actions.iter().any(|a| matches!(a, UiAction::CaptureMouse)));
+
+        // Тянем вправо на +50 пикселей (x: 498 -> 548)
+        let move_actions = input.handle_mouse_move(548.0, 250.0, &layouts);
+        let resize_event = move_actions.iter().find_map(|a| match a {
+            UiAction::TriggerEvent { event, payload } if event == "resize_window" => Some(payload),
+            _ => None,
+        }).expect("Must emit resize_window event");
+
+        assert_eq!(resize_event["width"], 450.0, "Width must expand from 400 to 450");
+    }
+
+    #[test]
+    fn test_dpi_scaling_system() {
+        let assets = AssetManager::new();
+        let mut gui = GuiContext::new(assets).expect("Failed to create GuiContext");
+
+        assert_eq!(gui.dpi_scale(), 1.0);
+
+        // Устанавливаем 150% DPI scale
+        gui.set_dpi_scale(1.5);
+        assert_eq!(gui.dpi_scale(), 1.5);
+        assert_eq!(gui.renderer.dpi_scale(), 1.5);
+        assert_eq!(gui.script_engine.dpi_scale(), 1.5);
+
+        // Проверяем доступность и расчет в Lua
+        let script = r#"
+            assert(__DPI_SCALE__ == 1.5, "__DPI_SCALE__ must be 1.5")
+            assert(engine.get_dpi_scale() == 1.5, "engine.get_dpi_scale() must be 1.5")
+            assert(engine.scale(100.0) == 150.0, "engine.scale(100) must return 150")
+        "#;
+        gui.script_engine.load_script(script).expect("Lua DPI assertions failed");
     }
 }

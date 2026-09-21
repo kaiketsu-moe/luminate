@@ -15,9 +15,11 @@ local settings_tab = engine.require_asset("scripts/demo/tabs/settings.lua")
 state = {
     active_tab = "esp",
 
-    -- Позиция основного окна
+    -- Позиция и размеры основного окна
     menu_x = 40.0,
     menu_y = 40.0,
+    menu_w = 620.0,
+    menu_h = 540.0,
 
     -- Позиция модального ColorPicker
     cp_x = nil,
@@ -74,6 +76,16 @@ function move_window(payload)
     end
 end
 
+-- Изменение размера основного меню за любой край или угол
+function resize_window(payload)
+    if payload then
+        if payload.width then state.menu_w = math.max(400.0, payload.width) end
+        if payload.height then state.menu_h = math.max(300.0, payload.height) end
+        if payload.x then state.menu_x = payload.x end
+        if payload.y then state.menu_y = payload.y end
+    end
+end
+
 -- Перемещение ColorPicker
 function move_color_picker(payload)
     if payload and payload.dx and payload.dy then
@@ -120,8 +132,13 @@ function render(props)
                 class = "window",
                 x = state.menu_x,
                 y = state.menu_y,
-                width = 620.0,
-                height = 540.0,
+                width = state.menu_w or 620.0,
+                height = state.menu_h or 540.0,
+                draggable = true,
+                resizable = true,
+                min_width = 400.0,
+                min_height = 300.0,
+                on_resize = "resize_window",
                 children = {
                     -- Шапка меню с перетаскиванием
                     ui.Container {
@@ -136,11 +153,11 @@ function render(props)
                                 children = {
                                     ui.Image {
                                         id = "brand_logo",
-                                        src = "assets/logo.png",      -- путь к картинке (диск или вшитый ассет)
-                                        width = 48.0,
-                                        height = 48.0,
-                                        border_radius = 6.0,          -- опциональное скругление углов
-                                        cursor = "hand"               -- интерактивный курсор
+                                        src = "assets/logo.png",
+                                        width = 32.0,
+                                        height = 32.0,
+                                        border_radius = 6.0,
+                                        cursor = "hand"
                                     },
                                     ui.Text {
                                         id = "app_title",

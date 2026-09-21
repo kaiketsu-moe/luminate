@@ -1,6 +1,18 @@
+use crate::core::geom::{ComputedLayout, ResizeEdge};
+
 #[derive(Debug, Clone)]
 pub enum ActiveDrag {
     Window,
+    ResizeWindow {
+        node_id: String,
+        edge: ResizeEdge,
+        on_resize_event: String,
+        min_width: f32,
+        min_height: f32,
+        initial_layout: ComputedLayout,
+        start_x: f32,
+        start_y: f32,
+    },
     GenericPopup { on_move_event: String },
     Slider { node_id: String, on_change: String, min: f32, max: f32 },
     ColorPickerSV { on_change: String, h: f32, sv_x: f32, sv_y: f32, sv_w: f32, sv_h: f32 },

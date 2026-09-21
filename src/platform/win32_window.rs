@@ -29,6 +29,8 @@ impl Win32WindowApp {
         height: i32,
         gui: GuiContext,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        crate::platform::dpi::enable_dpi_awareness();
+
         let running = Arc::new(AtomicBool::new(true));
         let gui_arc = Arc::new(Mutex::new(gui));
 
@@ -66,6 +68,9 @@ impl Win32WindowApp {
                 None,
             )?
         };
+
+        let dpi_scale = crate::platform::dpi::get_dpi_scale_for_window(hwnd);
+        gui_arc.lock().set_dpi_scale(dpi_scale);
 
         let app = Self {
             gui: gui_arc.clone(),

@@ -87,3 +87,26 @@ impl ComputedLayout {
         Rect::new(self.x, self.y, self.width, self.height)
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ResizeEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl ResizeEdge {
+    pub fn to_pointer_shape(&self) -> crate::input::pointer::PointerShape {
+        match self {
+            ResizeEdge::Left | ResizeEdge::Right => crate::input::pointer::PointerShape::SizeWE,
+            ResizeEdge::Top | ResizeEdge::Bottom => crate::input::pointer::PointerShape::SizeNS,
+            ResizeEdge::TopLeft | ResizeEdge::BottomRight => crate::input::pointer::PointerShape::SizeNWSE,
+            ResizeEdge::TopRight | ResizeEdge::BottomLeft => crate::input::pointer::PointerShape::SizeNESW,
+        }
+    }
+}
