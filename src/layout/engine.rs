@@ -104,6 +104,8 @@ impl LayoutEngine {
                 length(estimated_width)
             }
             (None, ElementKind::Popup(cfg)) => length(cfg.width),
+            (None, ElementKind::Image { width: Some(w), .. }) => length(*w),
+            (None, ElementKind::Image { .. }) => length(64.0),
             (None, ElementKind::Table { .. }) => auto(),
             (None, _) => auto(),
         };
@@ -138,6 +140,8 @@ impl LayoutEngine {
                 }
             }
             (None, ElementKind::Popup(cfg)) => length(cfg.height),
+            (None, ElementKind::Image { height: Some(h), .. }) => length(*h),
+            (None, ElementKind::Image { .. }) => length(64.0),
             (None, ElementKind::Table { rows, .. }) => length((rows.len() as f32 * 22.0 + 26.0).max(40.0)),
             (None, _) => auto(),
         };

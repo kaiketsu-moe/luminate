@@ -2,8 +2,9 @@ use crate::assets::AssetManager;
 use crate::core::geom::ComputedLayout;
 use crate::core::Color;
 use crate::custom::CustomElementRegistry;
-use crate::render::draw_list::{DrawCmd, DrawList};
+use crate::render::draw_list::{DrawCmd, DrawList, DrawRect};
 use crate::render::font_cache::FontCache;
+use crate::render::image_cache::ImageCache;
 use crate::tree::node::{NodeStyle, TextStroke, UiNode};
 use crate::tree::widgets::ElementKind;
 use parking_lot::RwLock;
@@ -19,9 +20,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Graphics::GdiPlus::{
     GdiplusStartup, GdiplusStartupInput, GdipAddPathArc, GdipAddPathLine, GdipClosePathFigure,
     GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush,
-    GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawEllipse, GdipDrawPath, GdipFillEllipse,
-    GdipFillPath, GdipSetSmoothingMode, FillModeAlternate, GpBrush, GpGraphics, GpPath, GpPen,
-    SmoothingModeAntiAlias, UnitPixel,
+    GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawEllipse, GdipDrawImageRectRect, GdipDrawPath, GdipFillEllipse,
+    GdipFillPath, GdipResetClip, GdipSetClipPath, GdipSetInterpolationMode, GdipSetSmoothingMode, CombineModeReplace, FillModeAlternate, GpBrush, GpGraphics, GpImage, GpPath, GpPen,
+    InterpolationModeHighQualityBicubic, SmoothingModeAntiAlias, UnitPixel,
 };
 
 static GDIP_INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -48,6 +49,7 @@ fn ensure_gdiplus() {
 #[derive(Clone)]
 pub struct Win32GdiRenderer {
     pub font_cache: Arc<RwLock<FontCache>>,
+    pub image_cache: Arc<RwLock<ImageCache>>,
     pub custom_registry: CustomElementRegistry,
 }
 
@@ -59,6 +61,7 @@ impl Win32GdiRenderer {
         ensure_gdiplus();
         Self {
             font_cache: Arc::new(RwLock::new(FontCache::new())),
+            image_cache: Arc::new(RwLock::new(ImageCache::new())),
             custom_registry: CustomElementRegistry::new(),
         }
     }
@@ -67,6 +70,7 @@ impl Win32GdiRenderer {
         ensure_gdiplus();
         Self {
             font_cache: Arc::new(RwLock::new(FontCache::new())),
+            image_cache: Arc::new(RwLock::new(ImageCache::new())),
             custom_registry: registry,
         }
     }
@@ -181,6 +185,9 @@ impl Win32GdiRenderer {
                         r.render(hdc.0 as usize, &cl, &dummy_style, payload);
                     }
                 }
+                DrawCmd::Image { src, rect, border_radius, .. } => {
+                    self.render_image(hdc, assets, src, rect, *border_radius);
+                }
             }
         }
     }
@@ -250,6 +257,75 @@ impl Win32GdiRenderer {
             }
 
             SelectObject(hdc, old_font);
+        }
+    }
+
+    pub fn render_image(
+        &self,
+        hdc: HDC,
+        assets: &AssetManager,
+        src: &str,
+        rect: &DrawRect,
+        border_radius: f32,
+    ) {
+        let image_opt = {
+            let cache = self.image_cache.read();
+            cache.get_or_load(src, assets)
+        };
+
+        if let Some(img) = image_opt {
+            if !img.bitmap.is_null() {
+                unsafe {
+                    let mut graphics: *mut GpGraphics = std::ptr::null_mut();
+                    if GdipCreateFromHDC(hdc, &mut graphics).0 == 0 {
+                        let _ = GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+                        let _ = GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+
+                        let mut clipped = false;
+                        if border_radius > 0.0 {
+                            let mut path: *mut GpPath = std::ptr::null_mut();
+                            if GdipCreatePath(FillModeAlternate, &mut path).0 == 0 {
+                                let d = (border_radius * 2.0).min(rect.width).min(rect.height);
+                                let x = rect.x;
+                                let y = rect.y;
+                                let w = rect.width;
+                                let h = rect.height;
+                                let _ = GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+                                let _ = GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+                                let _ = GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+                                let _ = GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+                                let _ = GdipClosePathFigure(path);
+                                let _ = GdipSetClipPath(graphics, path, CombineModeReplace);
+                                let _ = GdipDeletePath(path);
+                                clipped = true;
+                            }
+                        }
+
+                        let _ = GdipDrawImageRectRect(
+                            graphics,
+                            img.bitmap as *mut GpImage,
+                            rect.x,
+                            rect.y,
+                            rect.width,
+                            rect.height,
+                            0.0,
+                            0.0,
+                            img.width as f32,
+                            img.height as f32,
+                            UnitPixel,
+                            std::ptr::null(),
+                            0,
+                            std::ptr::null_mut(),
+                        );
+
+                        if clipped {
+                            let _ = GdipResetClip(graphics);
+                        }
+
+                        let _ = GdipDeleteGraphics(graphics);
+                    }
+                }
+            }
         }
     }
 

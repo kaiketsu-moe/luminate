@@ -32,6 +32,9 @@ impl AssetManager {
     pub fn with_mode(mode: EngineMode) -> Self {
         let mgr = Self::default();
         *mgr.mode.write() = mode;
+        if mode.is_release() {
+            mgr.register_bundled_assets();
+        }
         mgr
     }
 
@@ -41,6 +44,16 @@ impl AssetManager {
 
     pub fn set_mode(&self, mode: EngineMode) {
         *self.mode.write() = mode;
+        if mode.is_release() {
+            self.register_bundled_assets();
+        }
+    }
+
+    /// Registers all compile-time embedded assets bundled by build.rs (Tauri-style).
+    pub fn register_bundled_assets(&self) {
+        for (virtual_path, bytes) in crate::assets::bundled::EMBEDDED_ASSET_ENTRIES {
+            self.register_embedded(*virtual_path, *bytes);
+        }
     }
 
     pub fn search_dirs(&self) -> Vec<PathBuf> {
@@ -86,13 +99,15 @@ impl AssetManager {
     pub fn load(&self, path: &str) -> Option<Vec<u8>> {
         let key = Self::normalize_key(path);
 
-        {
+        // 1. В режиме Release сначала проверяем вшитые ассеты (автономный бинарник без диска)
+        if self.mode().is_release() {
             let embedded = self.embedded_assets.read();
             if let Some(&bytes) = embedded.get(&key) {
                 return Some(bytes.to_vec());
             }
         }
 
+        // 2. В режиме Debug сначала ищем на диске для HMR и живого редактирования
         let dirs = self.search_dirs.read();
         for base in dirs.iter() {
             let candidate = base.join(path);
@@ -100,6 +115,14 @@ impl AssetManager {
                 if let Ok(bytes) = fs::read(&candidate) {
                     return Some(bytes);
                 }
+            }
+        }
+
+        // 3. Fallback: если на диске файл не найден, проверяем вшитые ассеты
+        {
+            let embedded = self.embedded_assets.read();
+            if let Some(&bytes) = embedded.get(&key) {
+                return Some(bytes.to_vec());
             }
         }
 

@@ -167,11 +167,15 @@ impl GuiContext {
 
         println!("[HMR] Изменения обнаружены: {:?}. Перезагрузка модулей Lua...", changed_paths);
 
-        // Инвалидируем кэш ассетов
+        // Инвалидируем кэш ассетов и изображений
         for p in &changed_paths {
             self.assets.invalidate(p);
+            #[cfg(windows)]
+            self.renderer.image_cache.write().invalidate(&p.to_string_lossy());
         }
         self.assets.clear_cache();
+        #[cfg(windows)]
+        self.renderer.image_cache.write().clear();
 
         // Перезагружаем Lua скрипт с сохранением стейта
         let res = if let Some(ref entry) = self.entrypoint_path {
@@ -244,6 +248,9 @@ impl GuiContext {
             }
 
             match &node.kind {
+                ElementKind::Image { src, tint, .. } => {
+                    dl.add_image(src.clone(), rect, tint.clone(), radius);
+                }
                 ElementKind::Text {
                     text,
                     font_size,

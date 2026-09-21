@@ -104,11 +104,23 @@ impl<'a> NodeParser<'a> {
         let kind = if let Ok(kind_str) = tbl.get::<String>("kind") {
             if kind_str == "Container" {
                 ElementKind::Container
+            } else if kind_str == "Image" {
+                let src: String = tbl.get("src").unwrap_or_default();
+                let width: Option<f32> = tbl.get("width").ok();
+                let height: Option<f32> = tbl.get("height").ok();
+                let tint = self.parse_color(&tbl.get("tint").ok());
+                ElementKind::Image { src, width, height, tint }
             } else {
                 ElementKind::Container
             }
         } else if let Ok(kind_tbl) = tbl.get::<Table>("kind") {
-            if let Ok(text_tbl) = kind_tbl.get::<Table>("Text") {
+            if let Ok(img_tbl) = kind_tbl.get::<Table>("Image") {
+                let src: String = img_tbl.get("src").unwrap_or_default();
+                let width: Option<f32> = img_tbl.get("width").ok();
+                let height: Option<f32> = img_tbl.get("height").ok();
+                let tint = self.parse_color(&img_tbl.get("tint").ok());
+                ElementKind::Image { src, width, height, tint }
+            } else if let Ok(text_tbl) = kind_tbl.get::<Table>("Text") {
                 let color_tbl: Option<Table> = text_tbl.get("color").ok();
                 let stroke_tbl: Option<Table> = text_tbl.get("stroke").ok();
                 ElementKind::Text {

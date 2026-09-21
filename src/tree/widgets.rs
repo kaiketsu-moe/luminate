@@ -103,6 +103,12 @@ pub enum ElementKind {
         payload: serde_json::Value,
         renderer: Option<Arc<dyn CustomRenderHandler>>,
     },
+    Image {
+        src: String,
+        width: Option<f32>,
+        height: Option<f32>,
+        tint: Option<Color>,
+    },
 
     // --- ImGui-Style Controls ---
     ComboBox {

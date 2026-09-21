@@ -359,4 +359,82 @@ mod tests {
         let cursor_win = hit_test_cursor(&root, &layouts, 955.0, 205.0);
         assert_eq!(cursor_win, Some(PointerShape::SizeAll), "Must resolve SizeAll cursor for draggable window beyond parent bounds");
     }
+
+    #[test]
+    fn test_embedded_assets_bundle_in_release() {
+        // Проверяем, что build.rs упаковал файлы из scripts/ в бинарник
+        assert!(!crate::assets::bundled::EMBEDDED_ASSET_ENTRIES.is_empty(), "Embedded assets must not be empty");
+
+        let has_main = crate::assets::bundled::EMBEDDED_ASSET_ENTRIES
+            .iter()
+            .any(|(path, _)| *path == "scripts/main.lua" || path.ends_with("main.lua"));
+        assert!(has_main, "Embedded assets must include scripts/main.lua");
+
+        // В режиме Release AssetManager автоматически регистрирует вшитые ассеты
+        let release_assets = AssetManager::with_mode(EngineMode::Release);
+        let main_lua = release_assets.load_text("scripts/main.lua");
+        assert!(main_lua.is_some(), "Release AssetManager must load scripts/main.lua from embedded bundle");
+    }
+
+    #[test]
+    fn test_image_loading_and_rendering() {
+        use crate::render::ImageCache;
+
+        // Создаем assets/logo.png если его еще нет
+        let assets_dir = std::path::Path::new("assets");
+        let logo_path = assets_dir.join("logo.png");
+        if !logo_path.exists() {
+            let mut logo_buf = image::RgbaImage::new(32, 32);
+            for pixel in logo_buf.pixels_mut() {
+                *pixel = image::Rgba([240, 113, 133, 255]);
+            }
+            let _ = logo_buf.save(&logo_path);
+        }
+
+        // 1. Создаем тестовое изображение 4x4 PNG в памяти
+        let mut img_buf = image::RgbaImage::new(4, 4);
+        for pixel in img_buf.pixels_mut() {
+            *pixel = image::Rgba([240, 113, 133, 255]); // Soft coral
+        }
+        let mut png_bytes = Vec::new();
+        img_buf.write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png).expect("Failed to encode PNG");
+
+        // 2. Регистрируем изображение в AssetManager
+        let assets = AssetManager::new();
+        assets.register_embedded("test/logo.png", Box::leak(png_bytes.into_boxed_slice()));
+
+        // 3. Проверяем декодирование и кэширование через ImageCache
+        let cache = ImageCache::new();
+        let decoded = cache.get_or_load("test/logo.png", &assets).expect("Must decode image");
+        assert_eq!(decoded.width, 4);
+        assert_eq!(decoded.height, 4);
+
+        // 4. Тестируем ui.Image в Lua
+        let mut gui = GuiContext::new(assets).expect("Failed to create GuiContext");
+        let script = r#"
+            function render()
+                return ui.Window {
+                    id = "img_window",
+                    children = {
+                        ui.Image {
+                            id = "my_logo",
+                            src = "test/logo.png",
+                            width = 64.0,
+                            height = 64.0,
+                            border_radius = 8.0
+                        }
+                    }
+                }
+            end
+        "#;
+        gui.script_engine.load_script(script).expect("Failed to load script with ui.Image");
+        let updated = gui.update(&json!({}), 400.0, 400.0);
+        assert!(updated, "GuiContext update must succeed");
+
+        // 5. Проверяем, что в DrawList попала команда DrawCmd::Image
+        let has_image_cmd = gui.current_draw_list.commands.iter().any(|cmd| {
+            matches!(cmd, DrawCmd::Image { src, rect, border_radius, .. } if src == "test/logo.png" && rect.width == 64.0 && *border_radius == 8.0)
+        });
+        assert!(has_image_cmd, "DrawList must contain DrawCmd::Image with correct parameters");
+    }
 }

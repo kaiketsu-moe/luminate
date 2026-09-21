@@ -86,6 +86,39 @@ pub const UI_DSL: &str = r#"
         }
     end
 
+    function ui.Image(props)
+        props = props or {}
+        local st = merge_styles(props.class, props)
+        local w = props.width or st.width
+        local h = props.height or st.height
+        return {
+            id = props.id or "image",
+            class = props.class,
+            kind = {
+                Image = {
+                    src = tostring(props.src or props.path or ""),
+                    width = w,
+                    height = h,
+                    tint = props.tint or st.tint
+                }
+            },
+            style = {
+                x = props.x or st.x,
+                y = props.y or st.y,
+                width = w,
+                height = h,
+                margin = st.margin or 0.0,
+                padding = st.padding or 0.0,
+                border_radius = props.border_radius or st.border_radius or 0.0,
+                border_width = st.border_width or 0.0,
+                border_color = st.border_color,
+                background_color = st.bg,
+                cursor = props.cursor or st.cursor
+            },
+            children = {}
+        }
+    end
+
     function ui.Text(props)
         if type(props) == "string" then
             props = { text = props }

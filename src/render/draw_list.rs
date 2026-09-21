@@ -75,6 +75,12 @@ pub enum DrawCmd {
         type_name: String,
         payload: serde_json::Value,
     },
+    Image {
+        src: String,
+        rect: DrawRect,
+        tint: Option<Color>,
+        border_radius: f32,
+    },
 }
 
 #[derive(Debug, Default, Clone)]
@@ -160,6 +166,21 @@ impl DrawList {
             stroke,
             center,
             bold,
+        });
+    }
+
+    pub fn add_image(
+        &mut self,
+        src: impl Into<String>,
+        rect: DrawRect,
+        tint: Option<Color>,
+        border_radius: f32,
+    ) {
+        self.commands.push(DrawCmd::Image {
+            src: src.into(),
+            rect,
+            tint,
+            border_radius,
         });
     }
 

@@ -134,10 +134,18 @@ function render(props)
                                 flex_direction = "Row",
                                 gap = 8.0,
                                 children = {
+                                    ui.Image {
+                                        id = "brand_logo",
+                                        src = "assets/logo.png",      -- путь к картинке (диск или вшитый ассет)
+                                        width = 48.0,
+                                        height = 48.0,
+                                        border_radius = 6.0,          -- опциональное скругление углов
+                                        cursor = "hand"               -- интерактивный курсор
+                                    },
                                     ui.Text {
                                         id = "app_title",
                                         class = "title",
-                                        text = "✦ RIDE MAGIC"
+                                        text = "Example Cheat GUI"
                                     },
                                     ui.Text {
                                         id = "app_sub",
