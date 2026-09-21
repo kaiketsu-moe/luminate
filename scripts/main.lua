@@ -107,10 +107,13 @@ function render(props)
         content_view = settings_tab.render(state)
     end
 
+    local vp_w = (props and props.width) or 800.0
+    local vp_h = (props and props.height) or 640.0
+
     return ui.Container {
         id = "root_viewport",
-        width = 800.0,
-        height = 640.0,
+        width = vp_w,
+        height = vp_h,
         children = {
             ui.Window {
                 id = "demo_menu_window",

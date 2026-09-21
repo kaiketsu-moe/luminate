@@ -137,6 +137,14 @@ fn hit_test_node(
     mx: f32,
     my: f32,
 ) -> Option<HitAction> {
+    // 1. Всегда проверяем дочерние элементы в обратном порядке (сверху вниз по z-order)
+    for child in node.children.iter().rev() {
+        if let Some(res) = hit_test_node(child, layouts, mx, my) {
+            return Some(res);
+        }
+    }
+
+    // 2. Если ни один дочерний элемент не перехватил клик, проверяем сам узел
     if let Some(layout) = layouts.get(&node.id) {
         let inside = mx >= layout.x
             && mx <= (layout.x + layout.width)
@@ -144,12 +152,6 @@ fn hit_test_node(
             && my <= (layout.y + layout.height);
 
         if inside {
-            for child in &node.children {
-                if let Some(res) = hit_test_node(child, layouts, mx, my) {
-                    return Some(res);
-                }
-            }
-
             match &node.kind {
                 ElementKind::Button { on_click: Some(handler), .. } => {
                     return Some(HitAction::Button(handler.clone()));
@@ -267,6 +269,14 @@ pub fn hit_test_cursor(
     mx: f32,
     my: f32,
 ) -> Option<PointerShape> {
+    // 1. Всегда сначала проверяем дочерние элементы в обратном порядке (сверху вниз)
+    for child in node.children.iter().rev() {
+        if let Some(shape) = hit_test_cursor(child, layouts, mx, my) {
+            return Some(shape);
+        }
+    }
+
+    // 2. Если ни один дочерний узел не перехватил курсор, проверяем текущий узел
     if let Some(layout) = layouts.get(&node.id) {
         let inside = mx >= layout.x
             && mx <= (layout.x + layout.width)
@@ -274,12 +284,6 @@ pub fn hit_test_cursor(
             && my <= (layout.y + layout.height);
 
         if inside {
-            for child in &node.children {
-                if let Some(shape) = hit_test_cursor(child, layouts, mx, my) {
-                    return Some(shape);
-                }
-            }
-
             if let Some(explicit) = node.style.cursor {
                 return Some(explicit);
             }

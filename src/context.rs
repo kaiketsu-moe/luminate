@@ -203,7 +203,13 @@ impl GuiContext {
         self.width = width;
         self.height = height;
 
-        if let Ok(tree) = self.script_engine.render_tree(state) {
+        let mut props = state.clone();
+        if let Some(obj) = props.as_object_mut() {
+            obj.entry("width").or_insert_with(|| serde_json::json!(width));
+            obj.entry("height").or_insert_with(|| serde_json::json!(height));
+        }
+
+        if let Ok(tree) = self.script_engine.render_tree(&props) {
             let _ = self.layout_engine.compute(&tree, width, height);
             self.layouts = self.layout_engine.layouts().clone();
             self.current_draw_list = self.compile_draw_list(&tree);

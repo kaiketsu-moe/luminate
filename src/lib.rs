@@ -314,4 +314,49 @@ mod tests {
         // Clean up
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
+
+    #[test]
+    fn test_hit_test_and_cursor_beyond_parent_bounds() {
+        use crate::input::hit_test::{hit_test, hit_test_cursor, HitAction};
+
+        let button = UiNode::new(
+            "btn_test",
+            ElementKind::Button {
+                label: "Click Me".into(),
+                on_click: Some("on_btn_click".into()),
+                font: None,
+            },
+        );
+
+        let mut child_window = UiNode::new("child_window", ElementKind::Container);
+        child_window.draggable = true;
+        child_window.children.push(button);
+
+        let mut root = UiNode::new("root_viewport", ElementKind::Container);
+        root.children.push(child_window);
+
+        let mut layouts = HashMap::new();
+        // Root container is at 0, 0, 800 x 640 (old bounds before resize)
+        layouts.insert("root_viewport".into(), ComputedLayout { x: 0.0, y: 0.0, width: 800.0, height: 640.0 });
+        // Child window has been moved BEYOND root container's bounds to x = 950, y = 200
+        layouts.insert("child_window".into(), ComputedLayout { x: 950.0, y: 200.0, width: 300.0, height: 200.0 });
+        // Button inside child window at x = 960, y = 220
+        layouts.insert("btn_test".into(), ComputedLayout { x: 960.0, y: 220.0, width: 100.0, height: 30.0 });
+
+        // 1. Click on the button at (970, 230) — way outside root (800x640)
+        let hit_btn = hit_test(&root, &layouts, 970.0, 230.0);
+        assert!(matches!(hit_btn, Some(HitAction::Button(ref h)) if h == "on_btn_click"), "Must hit button even if beyond parent container bounds");
+
+        // 2. Cursor over the button at (970, 230)
+        let cursor_btn = hit_test_cursor(&root, &layouts, 970.0, 230.0);
+        assert_eq!(cursor_btn, Some(PointerShape::Hand), "Must resolve Hand cursor for button beyond parent bounds");
+
+        // 3. Click on the child window header/body at (955, 205) — to drag it
+        let hit_win = hit_test(&root, &layouts, 955.0, 205.0);
+        assert!(matches!(hit_win, Some(HitAction::DraggableWindow)), "Must hit draggable window even if beyond parent container bounds");
+
+        // 4. Cursor over draggable window
+        let cursor_win = hit_test_cursor(&root, &layouts, 955.0, 205.0);
+        assert_eq!(cursor_win, Some(PointerShape::SizeAll), "Must resolve SizeAll cursor for draggable window beyond parent bounds");
+    }
 }
