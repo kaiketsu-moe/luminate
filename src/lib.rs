@@ -19,15 +19,15 @@ pub use context::GuiContext;
 pub use core::{Color, ComputedLayout, EngineMode, Padding, Rect, ResizeEdge, Vec2};
 pub use custom::CustomElementRegistry;
 pub use hmr::{HmrWatcher, HmrWorkerHandle};
-pub use input::{ActiveDrag, InputContext, PointerShape, UiAction};
+pub use input::{ActiveDrag, HitAction, InputContext, PointerShape, UiAction};
 pub use layout::LayoutEngine;
 #[cfg(windows)]
 pub use platform::{GdiBackbuffer, Win32WindowApp};
 pub use render::{DrawCmd, DrawList, DrawRect, DrawVec2, FontCache, Win32GdiRenderer};
 pub use script::ScriptEngine;
 pub use tree::{
-    CustomRenderHandler, ElementKind, FlexDirection, NodeStyle, PopupConfig, TextStroke,
-    TreeNodeItem, UiNode,
+    BaseWidget, ButtonBase, CardBase, CustomRenderHandler, ElementKind, FlexDirection, NodeStyle,
+    PopupConfig, SliderBase, TextBase, TextStroke, ToggleBase, TreeNodeItem, UiNode, Widget,
 };
 
 #[cfg(test)]
@@ -584,5 +584,130 @@ mod tests {
         gui.mark_dirty();
         let manual_dirty_update = gui.update(&json!({ "count": 1 }), 850.0, 600.0);
         assert!(manual_dirty_update, "mark_dirty must trigger update");
+    }
+
+    #[test]
+    fn test_custom_widget_inheritance_and_registry() {
+        // Создаем свой кастомный виджет через наследование/композицию от ButtonBase
+        struct DangerButton {
+            pub button: ButtonBase,
+            pub alert_code: u32,
+        }
+
+        impl DangerButton {
+            pub fn new(label: impl Into<String>, alert_code: u32) -> Self {
+                let mut button = ButtonBase::new(label)
+                    .with_colors(Color::rgba(0.9, 0.2, 0.2, 1.0), Color::WHITE);
+                button.base.border_color = Some(Color::rgba(1.0, 0.4, 0.4, 1.0));
+                button.base.border_width = 2.0;
+                button.base.border_radius = 6.0;
+
+                Self { button, alert_code }
+            }
+        }
+
+        impl Widget for DangerButton {
+            fn type_name(&self) -> &str {
+                "DangerButton"
+            }
+
+            fn compute_size(&self, style: &NodeStyle) -> (Option<f32>, Option<f32>) {
+                self.button.compute_size(style)
+            }
+
+            fn compile(&self, node: &UiNode, layout: &ComputedLayout, dl: &mut DrawList) {
+                // Делегируем отрисовку базовой кнопке
+                self.button.compile(node, layout, dl);
+            }
+
+            fn hit_test(&self, _node: &UiNode, layout: &ComputedLayout, mx: f32, my: f32) -> Option<HitAction> {
+                let inside = mx >= layout.x
+                    && mx <= (layout.x + layout.width)
+                    && my >= layout.y
+                    && my <= (layout.y + layout.height);
+
+                if inside {
+                    Some(HitAction::Custom {
+                        event: "on_danger_triggered".into(),
+                        payload: json!({ "alert_code": self.alert_code }),
+                    })
+                } else {
+                    None
+                }
+            }
+
+            fn cursor(&self, node: &UiNode, layout: &ComputedLayout, mx: f32, my: f32) -> Option<PointerShape> {
+                self.button.cursor(node, layout, mx, my)
+            }
+        }
+
+        // 1. Проверяем прямое создание узла UiNode в Rust из пользовательского виджета
+        let danger_widget = DangerButton::new("Детонация", 999);
+        let node = UiNode::from_widget("nuke_btn", danger_widget);
+        assert!(matches!(node.kind, ElementKind::Widget(_)));
+
+        // 2. Проверяем регистрацию виджета в CustomElementRegistry и вызов из Lua через ui.Custom
+        let assets = AssetManager::new();
+        let registry = CustomElementRegistry::new();
+        registry.register_widget("danger_btn", DangerButton::new("Самоуничтожение", 1001));
+
+        let mut gui = GuiContext::with_custom(assets, registry).expect("Failed to create GuiContext");
+
+        let script = r#"
+            function render()
+                return ui.Window {
+                    id = "custom_test_win",
+                    children = {
+                        ui.Custom {
+                            type_name = "danger_btn"
+                        }
+                    }
+                }
+            end
+        "#;
+        gui.script_engine.load_script(script).expect("Failed to load script");
+
+        let updated = gui.update(&json!({}), 600.0, 400.0);
+        assert!(updated, "Initial update must succeed");
+        assert!(gui.current_tree.is_some());
+
+        // Проверяем, что в скомпилированном DrawList есть команды отрисовки кастомной кнопки
+        assert!(!gui.current_draw_list.commands.is_empty());
+        let has_text = gui.current_draw_list.commands.iter().any(|cmd| {
+            if let DrawCmd::Text { text, .. } = cmd {
+                text == "Самоуничтожение"
+            } else {
+                false
+            }
+        });
+        assert!(has_text, "DrawList must contain custom widget button text");
+
+        // 3. Проверяем Hit-Testing кастомного виджета
+        let mut input = InputContext::new();
+        let root = gui.current_tree.as_ref().unwrap();
+        let custom_child = &root.children[0];
+        let layout = gui.layouts.get(&custom_child.id).copied().unwrap_or(ComputedLayout {
+            x: 20.0,
+            y: 20.0,
+            width: 150.0,
+            height: 32.0,
+        });
+        let mut test_layouts = HashMap::new();
+        test_layouts.insert(custom_child.id.clone(), layout);
+
+        let actions = input.handle_mouse_down(layout.x + 10.0, layout.y + 10.0, root, &test_layouts);
+        assert!(!actions.is_empty(), "Must produce UiAction on click");
+        let has_danger_event = actions.iter().any(|a| {
+            if let UiAction::TriggerEvent { event, payload } = a {
+                event == "on_danger_triggered" && payload["alert_code"] == 1001
+            } else {
+                false
+            }
+        });
+        assert!(has_danger_event, "Custom widget must emit custom HitAction event with payload");
+
+        // 4. Проверяем разрешение курсора Hand для кастомного виджета
+        let cursor = input.resolve_cursor(root, &test_layouts, layout.x + 10.0, layout.y + 10.0);
+        assert_eq!(cursor, PointerShape::Hand, "Custom button must yield Hand cursor");
     }
 }

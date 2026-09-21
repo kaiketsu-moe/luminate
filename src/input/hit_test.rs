@@ -21,6 +21,7 @@ pub enum HitAction {
     InputTextFocus { on_change: Option<String>, node_id: String, initial_text: String },
     TreeViewToggle { on_toggle: String, node_id: String },
     DraggableWindow,
+    Custom { event: String, payload: serde_json::Value },
     ResizeStart {
         node_id: String,
         edge: ResizeEdge,
@@ -161,6 +162,11 @@ fn hit_test_node(
 
         if inside {
             match &node.kind {
+                ElementKind::Widget(w) => {
+                    if let Some(action) = w.hit_test(node, layout, mx, my) {
+                        return Some(action);
+                    }
+                }
                 ElementKind::Button { on_click: Some(handler), .. } => {
                     return Some(HitAction::Button(handler.clone()));
                 }
@@ -350,6 +356,11 @@ pub fn hit_test_cursor(
             }
 
             match &node.kind {
+                ElementKind::Widget(w) => {
+                    if let Some(shape) = w.cursor(node, layout, mx, my) {
+                        return Some(shape);
+                    }
+                }
                 ElementKind::Button { .. }
                 | ElementKind::Checkbox { .. }
                 | ElementKind::RadioButton { .. }

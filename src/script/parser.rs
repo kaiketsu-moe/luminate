@@ -277,13 +277,17 @@ impl<'a> NodeParser<'a> {
                 ElementKind::Table { headers, rows }
             } else if let Ok(custom_tbl) = kind_tbl.get::<Table>("Custom") {
                 let type_name: String = custom_tbl.get("type_name").unwrap_or_default();
-                let payload_val: Value = custom_tbl.get("payload").unwrap_or(Value::Nil);
-                let json_payload: serde_json::Value = self.lua.from_value(payload_val).unwrap_or(serde_json::Value::Null);
-                let renderer = self.custom_registry.get(&type_name);
-                ElementKind::Custom {
-                    type_name,
-                    payload: json_payload,
-                    renderer,
+                if let Some(widget) = self.custom_registry.get_widget(&type_name) {
+                    ElementKind::Widget(widget)
+                } else {
+                    let payload_val: Value = custom_tbl.get("payload").unwrap_or(Value::Nil);
+                    let json_payload: serde_json::Value = self.lua.from_value(payload_val).unwrap_or(serde_json::Value::Null);
+                    let renderer = self.custom_registry.get(&type_name);
+                    ElementKind::Custom {
+                        type_name,
+                        payload: json_payload,
+                        renderer,
+                    }
                 }
             } else {
                 ElementKind::Container

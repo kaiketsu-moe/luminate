@@ -58,6 +58,7 @@ pub struct TreeNodeItem {
 #[derive(Clone)]
 pub enum ElementKind {
     Container,
+    Widget(Arc<dyn crate::tree::base::Widget>),
     Text {
         text: String,
         font_size: f32,

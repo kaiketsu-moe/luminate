@@ -289,6 +289,9 @@ impl GuiContext {
             }
 
             match &node.kind {
+                ElementKind::Widget(w) => {
+                    w.compile(node, layout, dl);
+                }
                 ElementKind::Image { src, tint, .. } => {
                     dl.add_image(src.clone(), rect, tint.clone(), radius);
                 }

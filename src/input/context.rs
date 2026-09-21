@@ -66,6 +66,10 @@ impl InputContext {
                     });
                     actions.push(UiAction::Repaint);
                 }
+                HitAction::Custom { event, payload } => {
+                    actions.push(UiAction::TriggerEvent { event, payload });
+                    actions.push(UiAction::Repaint);
+                }
                 HitAction::ToggleCheckbox(handler) => {
                     actions.push(UiAction::TriggerEvent {
                         event: handler,
