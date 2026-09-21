@@ -1,6 +1,8 @@
 use crate::assets::AssetManager;
 use crate::core::geom::ComputedLayout;
+use crate::core::mode::EngineMode;
 use crate::custom::CustomElementRegistry;
+use crate::hmr::HmrWatcher;
 use crate::input::context::{InputContext, UiAction};
 use crate::input::pointer::PointerShape;
 use crate::layout::LayoutEngine;
@@ -10,6 +12,8 @@ use crate::script::ScriptEngine;
 use crate::tree::node::UiNode;
 use crate::tree::widgets::{ElementKind, TreeNodeItem};
 use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 use crate::input::win32::apply_win32_cursor;
@@ -38,19 +42,32 @@ pub struct GuiContext {
     pub layouts: HashMap<String, ComputedLayout>,
     pub width: f32,
     pub height: f32,
+    pub mode: EngineMode,
+    pub entrypoint_path: Option<PathBuf>,
+    pub hmr_watcher: Option<HmrWatcher>,
 }
 
 impl GuiContext {
     pub fn new(assets: AssetManager) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::with_custom(assets, CustomElementRegistry::new())
+        let mode = assets.mode();
+        Self::with_options(assets, CustomElementRegistry::new(), mode)
     }
 
     pub fn with_custom(
         assets: AssetManager,
         custom_registry: CustomElementRegistry,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let mode = assets.mode();
+        Self::with_options(assets, custom_registry, mode)
+    }
+
+    pub fn with_options(
+        assets: AssetManager,
+        custom_registry: CustomElementRegistry,
+        mode: EngineMode,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let script_engine =
-            ScriptEngine::with_assets_and_custom(assets.clone(), custom_registry.clone())?;
+            ScriptEngine::with_options(assets.clone(), custom_registry.clone(), mode)?;
         #[cfg(windows)]
         let renderer = Win32GdiRenderer::with_custom_registry(custom_registry);
 
@@ -66,11 +83,123 @@ impl GuiContext {
             layouts: HashMap::new(),
             width: 800.0,
             height: 600.0,
+            mode,
+            entrypoint_path: None,
+            hmr_watcher: None,
         })
     }
 
-    /// Обновление интерфейса: вызов Lua скрипта `render(state)` и вычисление Flexbox геометрии
+    pub fn mode(&self) -> EngineMode {
+        self.mode
+    }
+
+    pub fn set_mode(&mut self, mode: EngineMode) {
+        self.mode = mode;
+        self.script_engine.set_mode(mode);
+        self.assets.set_mode(mode);
+        if mode.is_release() {
+            self.hmr_watcher = None;
+        }
+    }
+
+    /// Включение HMR (Hot Module Reload) для отслеживания скриптов и ассетов.
+    pub fn enable_hmr(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        if self.mode.is_release() {
+            return Ok(());
+        }
+        let mut watcher = HmrWatcher::new()?;
+        let _ = watcher.watch_asset_manager(&self.assets);
+        if let Some(ref entry) = self.entrypoint_path {
+            let _ = watcher.watch_file(entry);
+            if let Some(parent) = entry.parent() {
+                let _ = watcher.watch_dir(parent);
+            }
+        }
+        self.hmr_watcher = Some(watcher);
+        Ok(())
+    }
+
+    /// Добавить путь или директорию для отслеживания HMR.
+    pub fn watch_path(&mut self, path: impl AsRef<Path>) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(ref mut watcher) = self.hmr_watcher {
+            let p = path.as_ref();
+            if p.is_dir() {
+                watcher.watch_dir(p)?;
+            } else if p.exists() {
+                watcher.watch_file(p)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Загрузить скрипт из файла и сохранить путь для автоматического HMR.
+    pub fn load_script_file(&mut self, path: impl AsRef<Path>) -> Result<(), Box<dyn std::error::Error>> {
+        let path_buf = path.as_ref().to_path_buf();
+        let content = fs::read_to_string(&path_buf)?;
+        self.script_engine.load_script(&content)?;
+
+        if let Some(ref mut watcher) = self.hmr_watcher {
+            let _ = watcher.watch_file(&path_buf);
+            if let Some(parent) = path_buf.parent() {
+                let _ = watcher.watch_dir(parent);
+            }
+        }
+        self.entrypoint_path = Some(path_buf);
+        Ok(())
+    }
+
+    /// Проверить наличие изменений в файлах и выполнить HMR при необходимости.
+    /// Возвращает true, если произошла успешная перезагрузка.
+    pub fn poll_hmr(&mut self) -> bool {
+        if self.mode.is_release() {
+            return false;
+        }
+
+        let changed_paths = if let Some(ref mut watcher) = self.hmr_watcher {
+            watcher.poll_changed()
+        } else {
+            Vec::new()
+        };
+
+        if changed_paths.is_empty() {
+            return false;
+        }
+
+        println!("[HMR] Изменения обнаружены: {:?}. Перезагрузка модулей Lua...", changed_paths);
+
+        // Инвалидируем кэш ассетов
+        for p in &changed_paths {
+            self.assets.invalidate(p);
+        }
+        self.assets.clear_cache();
+
+        // Перезагружаем Lua скрипт с сохранением стейта
+        let res = if let Some(ref entry) = self.entrypoint_path {
+            if let Ok(content) = fs::read_to_string(entry) {
+                self.script_engine.reload_script(&content)
+            } else {
+                self.script_engine.reload()
+            }
+        } else {
+            self.script_engine.reload()
+        };
+
+        match res {
+            Ok(_) => {
+                println!("[HMR] Успешная горячая перезагрузка! Состояние сохранено.");
+                true
+            }
+            Err(e) => {
+                eprintln!("[HMR:Ошибка] Не удалось перезагрузить скрипт: {:?}", e);
+                false
+            }
+        }
+    }
+
+    /// Обновление интерфейса: опрос HMR, вызов Lua скрипта `render(state)` и вычисление Flexbox геометрии
     pub fn update(&mut self, state: &serde_json::Value, width: f32, height: f32) -> bool {
+        let hmr_reloaded = self.poll_hmr();
+
         self.width = width;
         self.height = height;
 
@@ -81,7 +210,7 @@ impl GuiContext {
             self.current_tree = Some(tree);
             true
         } else {
-            false
+            hmr_reloaded
         }
     }
 

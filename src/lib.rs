@@ -4,6 +4,7 @@ pub mod color_popup;
 pub mod context;
 pub mod core;
 pub mod custom;
+pub mod hmr;
 pub mod input;
 pub mod layout;
 #[cfg(windows)]
@@ -15,8 +16,9 @@ pub mod tree;
 // Реэкспорт основных типов для пользователей крейта
 pub use assets::AssetManager;
 pub use context::GuiContext;
-pub use core::{Color, ComputedLayout, Padding, Rect, Vec2};
+pub use core::{Color, ComputedLayout, EngineMode, Padding, Rect, Vec2};
 pub use custom::CustomElementRegistry;
+pub use hmr::{HmrWatcher, HmrWorkerHandle};
 pub use input::{ActiveDrag, InputContext, PointerShape, UiAction};
 pub use layout::LayoutEngine;
 #[cfg(windows)]
@@ -137,5 +139,179 @@ mod tests {
         // Нажатие Backspace
         let _ = input.handle_key_down(0x08);
         assert_eq!(input.focused_text.as_ref().unwrap().text, "Test");
+    }
+
+    #[test]
+    fn test_engine_mode_debug_and_release_globals() {
+        // 1. Debug mode
+        let debug_engine = ScriptEngine::with_mode(EngineMode::Debug).expect("Failed to create debug engine");
+        debug_engine.load_script(r#"
+            assert(__DEBUG__ == true, "__DEBUG__ must be true")
+            assert(__RELEASE__ == false, "__RELEASE__ must be false")
+            assert(__MODE__ == "debug", "__MODE__ must be debug")
+            assert(engine.is_debug == true, "engine.is_debug must be true")
+            assert(engine.is_release == false, "engine.is_release must be false")
+            assert(engine.mode == "debug", "engine.mode must be debug")
+        "#).expect("Debug script assertion failed");
+
+        // 2. Release mode
+        let release_engine = ScriptEngine::with_mode(EngineMode::Release).expect("Failed to create release engine");
+        release_engine.load_script(r#"
+            assert(__DEBUG__ == false, "__DEBUG__ must be false")
+            assert(__RELEASE__ == true, "__RELEASE__ must be true")
+            assert(__MODE__ == "release", "__MODE__ must be release")
+            assert(engine.is_debug == false, "engine.is_debug must be false")
+            assert(engine.is_release == true, "engine.is_release must be true")
+            assert(engine.mode == "release", "engine.mode must be release")
+        "#).expect("Release script assertion failed");
+    }
+
+    #[test]
+    fn test_asset_manager_cache_invalidation() {
+        let assets = AssetManager::new();
+        assets.register_embedded("test/dummy.txt", b"v1");
+
+        let text1 = assets.load_text("test/dummy.txt").expect("Failed to load");
+        assert_eq!(text1, "v1");
+
+        // Overwrite embedded asset to simulate file change on disk
+        assets.register_embedded("test/dummy.txt", b"v2");
+
+        // Without cache invalidation, cached_text returns v1
+        let text_cached = assets.load_text("test/dummy.txt").expect("Failed to load");
+        assert_eq!(text_cached, "v1");
+
+        // After invalidation, loads fresh v2
+        assets.invalidate("test/dummy.txt");
+        let text2 = assets.load_text("test/dummy.txt").expect("Failed to load after invalidate");
+        assert_eq!(text2, "v2");
+    }
+
+    #[test]
+    fn test_hmr_state_persistence_and_hooks() {
+        let engine = ScriptEngine::with_mode(EngineMode::Debug).expect("Failed to create engine");
+
+        let v1 = r#"
+            state = {
+                counter = 10,
+                active_tab = "settings",
+                nested = { value = 100 }
+            }
+
+            reloaded_count = 0
+            engine.on_reload(function(old_state)
+                reloaded_count = reloaded_count + 1
+            end)
+
+            function render()
+                return ui.Window { id = "win", children = {} }
+            end
+        "#;
+        engine.load_script(v1).expect("Failed to load v1");
+
+        // Simulate user interacting with GUI and modifying state in Lua
+        engine.load_script(r#"
+            state.counter = 42
+            state.nested.value = 999
+        "#).expect("Failed to mutate state");
+
+        // Verify state was mutated
+        let state_before = engine.extract_state().expect("Must extract state");
+        assert_eq!(state_before["counter"], 42);
+        assert_eq!(state_before["nested"]["value"], 999);
+
+        // Now Hot-Reload script with v2:
+        // v2 introduces `new_feature = true` and defaults `counter = 0`, `active_tab = "home"`
+        let v2 = r#"
+            state = {
+                counter = 0,
+                active_tab = "home",
+                new_feature = true,
+                nested = { value = 0 }
+            }
+
+            function on_reload(old_state)
+                global_on_reload_called = true
+            end
+
+            function render()
+                return ui.Window { id = "win_v2", children = {} }
+            end
+        "#;
+
+        engine.reload_script(v2).expect("Hot-reload v2 must succeed");
+
+        // State persistence check: user's live values are preserved!
+        let state_after = engine.extract_state().expect("Must extract state");
+        assert_eq!(state_after["counter"], 42, "User counter must be preserved");
+        assert_eq!(state_after["nested"]["value"], 999, "Nested table value must be preserved");
+        assert_eq!(state_after["new_feature"], true, "New field from v2 must be present");
+
+        // Verify on_reload hook was executed
+        engine.with_lua(|lua| {
+            let called: bool = lua.globals().get("global_on_reload_called").unwrap_or(false);
+            assert!(called, "global on_reload hook must have been executed");
+        });
+    }
+
+    #[test]
+    fn test_hmr_error_shielding() {
+        let engine = ScriptEngine::with_mode(EngineMode::Debug).expect("Failed to create engine");
+
+        let working_script = r#"
+            state = { valid = true }
+            function render()
+                return ui.Window { id = "safe_window", children = {} }
+            end
+        "#;
+        engine.load_script(working_script).expect("Working script must load");
+
+        // Attempt reload with invalid syntax
+        let broken_script = r#"
+            state = { valid = false }
+            function render( syntax error !!!
+        "#;
+
+        let reload_res = engine.reload_script(broken_script);
+        assert!(reload_res.is_err(), "Reload with syntax error must return Err");
+
+        // Current VM must remain intact and functional!
+        let node = engine.render_tree(&json!({})).expect("Existing VM must still render successfully");
+        assert_eq!(node.id, "safe_window");
+    }
+
+    #[test]
+    fn test_hmr_watcher_file_change() {
+        let temp_dir = std::env::temp_dir().join(format!("luminate_hmr_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()));
+        std::fs::create_dir_all(&temp_dir).expect("Failed to create temp test dir");
+
+        let test_file = temp_dir.join("test_script.lua");
+        std::fs::write(&test_file, "-- initial").expect("Failed to write initial file");
+
+        let mut watcher = HmrWatcher::with_debounce(std::time::Duration::from_millis(30)).expect("Failed to create watcher");
+        watcher.watch_dir(&temp_dir).expect("Failed to watch dir");
+
+        // Drain any initial events
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let _ = watcher.poll_changed();
+
+        // Mutate the file
+        std::fs::write(&test_file, "-- modified content").expect("Failed to modify file");
+
+        // Wait for OS event and debounce with polling loop
+        let mut found = false;
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_millis(1000) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let changed = watcher.poll_changed();
+            if changed.iter().any(|p| p.file_name() == test_file.file_name()) {
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "HmrWatcher must detect modified .lua file in watched directory");
+
+        // Clean up
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

@@ -1,4 +1,7 @@
-use lua_gui::{AssetManager, CustomElementRegistry, CustomRenderHandler, GuiContext, NodeStyle};
+use luminate::{
+    AssetManager, ComputedLayout, CustomElementRegistry, CustomRenderHandler, GuiContext,
+    NodeStyle,
+};
 use parking_lot::Mutex;
 use serde_json::json;
 use std::path::PathBuf;
@@ -28,7 +31,7 @@ impl CustomRenderHandler for FpsBadgeRenderer {
     fn render(
         &self,
         hdc_raw: usize,
-        layout: &lua_gui::ComputedLayout,
+        layout: &ComputedLayout,
         _style: &NodeStyle,
         payload: &serde_json::Value,
     ) {
@@ -233,18 +236,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let custom_registry = CustomElementRegistry::new();
     custom_registry.register("fps_meter", FpsBadgeRenderer);
 
-    let gui = GuiContext::with_custom(assets.clone(), custom_registry)?;
+    let mut gui = GuiContext::with_custom(assets.clone(), custom_registry)?;
 
     gui.script_engine.register_command("calibrate_recoil", |_| {
         println!("[Rust Core] Native command 'calibrate_recoil' executed!");
         Ok(json!({ "status": "ok" }))
     });
 
-    let main_entrypoint = assets
-        .load_text("scripts/main.lua")
-        .expect("Не удалось загрузить scripts/main.lua из crates/lua-gui/scripts!");
-    gui.script_engine.load_script(&main_entrypoint)?;
+    let main_path = crate_root.join("scripts/main.lua");
+    if main_path.exists() {
+        gui.load_script_file(&main_path)?;
+    } else {
+        let main_entrypoint = assets
+            .load_text("scripts/main.lua")
+            .expect("Не удалось загрузить scripts/main.lua из crates/lua-gui/scripts!");
+        gui.script_engine.load_script(&main_entrypoint)?;
+    }
     println!("[Engine] Точка входа 'scripts/main.lua' успешно загружена!");
+
+    if gui.mode().is_debug() {
+        if let Err(e) = gui.enable_hmr() {
+            eprintln!("[HMR] Предупреждение: не удалось включить HMR: {:?}", e);
+        } else {
+            println!("[HMR] Live Hot-Reloading активирован для Demo Menu!");
+        }
+    }
 
     let shared = Arc::new(DemoShared {
         gui: Mutex::new(gui),

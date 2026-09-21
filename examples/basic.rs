@@ -1,4 +1,4 @@
-use lua_gui::{LayoutEngine, ScriptEngine};
+use luminate::{LayoutEngine, ScriptEngine};
 use serde_json::json;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -1,4 +1,4 @@
-use lua_gui::{AssetManager, GuiContext};
+use luminate::{AssetManager, EngineMode, GuiContext};
 use parking_lot::Mutex;
 use serde_json::json;
 use std::fs;
@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -90,6 +90,9 @@ fn resolve_script_path() -> PathBuf {
         PathBuf::from("app.lua"),
         PathBuf::from("../../app.lua"),
         PathBuf::from("../app.lua"),
+        PathBuf::from("scripts/main.lua"),
+        PathBuf::from("crates/lua-gui/scripts/main.lua"),
+        PathBuf::from("../../crates/lua-gui/scripts/main.lua"),
     ];
 
     for candidate in &candidates {
@@ -98,11 +101,11 @@ fn resolve_script_path() -> PathBuf {
         }
     }
 
-    PathBuf::from("app.lua")
+    PathBuf::from("scripts/main.lua")
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("=== Lua GUI Live Designer & Preview Tool (GuiContext) ===");
+    println!("=== Lua GUI Live Designer & Preview Tool (GuiContext with HMR) ===");
 
     let assets_dir = resolve_assets_dir();
     let display_assets = fs::canonicalize(&assets_dir).unwrap_or(assets_dir.clone());
@@ -110,12 +113,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let assets = AssetManager::new();
     assets.add_search_dir(&assets_dir);
+    assets.add_search_dir("scripts");
+    assets.add_search_dir(".");
 
     let script_path = resolve_script_path();
     let display_path = fs::canonicalize(&script_path).unwrap_or(script_path.clone());
-    println!("Watching script: {:?}", display_path);
+    println!("Watching script & modules: {:?}", display_path);
 
-    let gui = GuiContext::new(assets.clone())?;
+    let mut gui = GuiContext::with_options(assets, Default::default(), EngineMode::Debug)?;
+    if script_path.exists() {
+        if let Err(e) = gui.load_script_file(&script_path) {
+            eprintln!("[Designer] Initial script load error: {:?}", e);
+        }
+    }
+    gui.enable_hmr()?;
 
     let shared = Arc::new(DesignerShared {
         gui: Mutex::new(gui),
@@ -142,12 +153,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         CreateWindowExW(
             Default::default(),
             class_name,
-            w!("Lua GUI - Live Designer & Preview"),
+            w!("Lua GUI - Live Designer & Preview (HMR Active)"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            640,
-            480,
+            860,
+            720,
             None,
             None,
             Some(HINSTANCE(hinstance.0)),
@@ -162,33 +173,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let shared_worker = shared.clone();
     let raw_hwnd = hwnd.0 as usize;
-    let path_clone = script_path.clone();
-    let assets_worker = assets.clone();
 
     thread::spawn(move || {
         let hwnd_local = HWND(raw_hwnd as *mut core::ffi::c_void);
-        let mut last_modified: Option<SystemTime> = None;
 
         while shared_worker.running.load(Ordering::Relaxed) {
-            if let Ok(metadata) = fs::metadata(&path_clone) {
-                if let Ok(mod_time) = metadata.modified() {
-                    if last_modified != Some(mod_time) {
-                        last_modified = Some(mod_time);
-                        if let Ok(content) = fs::read_to_string(&path_clone) {
-                            println!("[HotReload] Reloading {:?} ...", path_clone);
-                            if let Ok(new_gui) = GuiContext::new(assets_worker.clone()) {
-                                if let Err(e) = new_gui.script_engine.load_script(&content) {
-                                    eprintln!("[Lua Error] {:?}", e);
-                                } else {
-                                    *shared_worker.gui.lock() = new_gui;
-                                    println!("[HotReload] Successfully reloaded!");
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             let mut client_rect = RECT::default();
             unsafe {
                 let _ = GetClientRect(hwnd_local, &mut client_rect);
@@ -197,13 +186,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let h = (client_rect.bottom - client_rect.top).max(100) as f32;
 
             let mut gui_lock = shared_worker.gui.lock();
-            if gui_lock.update(&json!({}), w, h) {
-                drop(gui_lock);
+            let needs_redraw = gui_lock.update(&json!({}), w, h);
+            drop(gui_lock);
+
+            if needs_redraw {
                 unsafe {
                     let _ = InvalidateRect(Some(hwnd_local), None, false);
                 }
-            } else {
-                drop(gui_lock);
             }
 
             thread::sleep(Duration::from_millis(16));
