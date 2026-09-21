@@ -29,6 +29,7 @@ pub struct InputContext {
     pub mouse_y: f32,
     pub drag: DragManager,
     pub focused_text: Option<TextFocusState>,
+    pub last_cursor: Option<(f32, f32, PointerShape)>,
 }
 
 impl InputContext {
@@ -469,12 +470,19 @@ impl InputContext {
     }
 
     pub fn resolve_cursor(
-        &self,
+        &mut self,
         root: &UiNode,
         layouts: &HashMap<String, ComputedLayout>,
         mx: f32,
         my: f32,
     ) -> PointerShape {
-        hit_test_cursor(root, layouts, mx, my).unwrap_or(PointerShape::Default)
+        if let Some((last_x, last_y, shape)) = self.last_cursor {
+            if (last_x - mx).abs() < 0.25 && (last_y - my).abs() < 0.25 {
+                return shape;
+            }
+        }
+        let shape = hit_test_cursor(root, layouts, mx, my).unwrap_or(PointerShape::Default);
+        self.last_cursor = Some((mx, my, shape));
+        shape
     }
 }

@@ -220,4 +220,8 @@ impl LayoutEngine {
     pub fn layouts(&self) -> &HashMap<String, ComputedLayout> {
         &self.layouts
     }
+
+    pub fn layouts_mut(&mut self) -> &mut HashMap<String, ComputedLayout> {
+        &mut self.layouts
+    }
 }

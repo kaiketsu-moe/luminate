@@ -22,7 +22,7 @@ pub use hmr::{HmrWatcher, HmrWorkerHandle};
 pub use input::{ActiveDrag, InputContext, PointerShape, UiAction};
 pub use layout::LayoutEngine;
 #[cfg(windows)]
-pub use platform::Win32WindowApp;
+pub use platform::{GdiBackbuffer, Win32WindowApp};
 pub use render::{DrawCmd, DrawList, DrawRect, DrawVec2, FontCache, Win32GdiRenderer};
 pub use script::ScriptEngine;
 pub use tree::{
@@ -542,5 +542,47 @@ mod tests {
             assert(engine.scale(100.0) == 150.0, "engine.scale(100) must return 150")
         "#;
         gui.script_engine.load_script(script).expect("Lua DPI assertions failed");
+    }
+
+    #[test]
+    fn test_reactive_dirty_cycle_and_backbuffer() {
+        let assets = AssetManager::new();
+        let mut gui = GuiContext::new(assets).expect("Failed to create GuiContext");
+
+        let script = r#"
+            function render(props)
+                return ui.Window {
+                    id = "main_window",
+                    children = {
+                        ui.Text { text = "Count: " .. tostring(props.count or 0) }
+                    }
+                }
+            end
+        "#;
+        gui.script_engine.load_script(script).expect("Failed to load script");
+
+        // 1. Первый вызов update() всегда возвращает true (начальная отрисовка)
+        let first_update = gui.update(&json!({ "count": 0 }), 800.0, 600.0);
+        assert!(first_update, "First frame update must return true");
+
+        // 2. Второй вызов update() с теми же параметрами и без dirty возвращает false (покой)
+        let second_update = gui.update(&json!({ "count": 0 }), 800.0, 600.0);
+        assert!(!second_update, "Second identical frame must return false (0% CPU idle)");
+
+        // 3. Вызов с измененным состоянием возвращает true
+        let state_update = gui.update(&json!({ "count": 1 }), 800.0, 600.0);
+        assert!(state_update, "State change must trigger update");
+
+        // 4. После этого снова покой
+        assert!(!gui.update(&json!({ "count": 1 }), 800.0, 600.0));
+
+        // 5. Изменение размеров окна вызывает пересчет
+        let resize_update = gui.update(&json!({ "count": 1 }), 850.0, 600.0);
+        assert!(resize_update, "Window resize must trigger update");
+
+        // 6. Явный вызов mark_dirty вызывает пересчет
+        gui.mark_dirty();
+        let manual_dirty_update = gui.update(&json!({ "count": 1 }), 850.0, 600.0);
+        assert!(manual_dirty_update, "mark_dirty must trigger update");
     }
 }

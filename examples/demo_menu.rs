@@ -1,6 +1,6 @@
 use luminate::{
-    AssetManager, ComputedLayout, CustomElementRegistry, CustomRenderHandler, GuiContext,
-    NodeStyle,
+    AssetManager, ComputedLayout, CustomElementRegistry, CustomRenderHandler, GdiBackbuffer,
+    GuiContext, NodeStyle,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -12,9 +12,8 @@ use std::time::Duration;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
-    DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, SelectObject, SetBkMode,
-    SetTextColor, DT_CENTER, DT_VCENTER, HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    BeginPaint, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
+    SetBkMode, SetTextColor, DT_CENTER, DT_VCENTER, HDC, HGDIOBJ, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -22,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, SW_SHOW,
     WM_CAPTURECHANGED, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_SETCURSOR, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WM_SETCURSOR, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 struct FpsBadgeRenderer;
@@ -72,6 +71,7 @@ impl CustomRenderHandler for FpsBadgeRenderer {
 struct DemoShared {
     gui: Mutex<GuiContext>,
     running: AtomicBool,
+    backbuffer: Mutex<GdiBackbuffer>,
 }
 
 unsafe extern "system" fn demo_wnd_proc(
@@ -86,71 +86,45 @@ unsafe extern "system" fn demo_wnd_proc(
 
         match msg {
             WM_SETCURSOR => {
-                // Не логируем WM_SETCURSOR, чтобы не спамить в консоль
                 if let Some(res) = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam) {
                     return res;
                 }
             }
             WM_LBUTTONDOWN => {
-                println!("[Trace:WndProc] -> WM_LBUTTONDOWN (Acquiring lock)...");
-                let mut gui_lock = shared.gui.lock();
-                println!("[Trace:WndProc]    WM_LBUTTONDOWN locked, handling message...");
-                let res = gui_lock.handle_win32_message(hwnd, msg, wparam, lparam);
-                drop(gui_lock);
-                println!("[Trace:WndProc] <- WM_LBUTTONDOWN processed, lock released.");
+                let res = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam);
                 if let Some(r) = res {
                     return r;
                 }
             }
             WM_MOUSEMOVE => {
-                // Если есть активный перетаскиваемый объект, логируем
-                let mut gui_lock = shared.gui.lock();
-                let is_drag = gui_lock.input.drag.is_dragging();
-                if is_drag {
-                    println!("[Trace:WndProc] -> WM_MOUSEMOVE during active drag...");
-                }
-                let res = gui_lock.handle_win32_message(hwnd, msg, wparam, lparam);
-                drop(gui_lock);
-                if is_drag {
-                    println!("[Trace:WndProc] <- WM_MOUSEMOVE drag processed.");
-                }
+                let res = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam);
                 if let Some(r) = res {
                     return r;
                 }
             }
             WM_LBUTTONUP => {
-                println!("[Trace:WndProc] -> WM_LBUTTONUP (Acquiring lock)...");
-                let res = {
-                    let mut gui_lock = shared.gui.lock();
-                    println!("[Trace:WndProc]    WM_LBUTTONUP locked, handling message...");
-                    let r = gui_lock.handle_win32_message(hwnd, msg, wparam, lparam);
-                    println!("[Trace:WndProc]    Dropping gui_lock inside WM_LBUTTONUP...");
-                    r
-                };
-                println!("[Trace:WndProc] <- WM_LBUTTONUP processed, lock fully released.");
-                
-                // Освобождаем захват мыши СТРОГО ПОСЛЕ отпускания лока мьютекса!
+                let res = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam);
                 unsafe {
                     if windows::Win32::UI::Input::KeyboardAndMouse::GetCapture() == hwnd {
-                        println!("[Trace:WndProc] Releasing capture outside mutex lock...");
                         let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-                        println!("[Trace:WndProc] ReleaseCapture outside lock completed.");
                     }
                 }
-
                 if let Some(r) = res {
                     return r;
                 }
             }
             WM_CAPTURECHANGED => {
-                println!("[Trace:WndProc] -> WM_CAPTURECHANGED (Acquiring lock)...");
-                let mut gui_lock = shared.gui.lock();
-                let res = gui_lock.handle_win32_message(hwnd, msg, wparam, lparam);
-                drop(gui_lock);
-                println!("[Trace:WndProc] <- WM_CAPTURECHANGED processed, lock released.");
+                let res = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam);
                 if let Some(r) = res {
                     return r;
                 }
+            }
+            WM_SIZE => {
+                shared.gui.lock().mark_dirty();
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                return LRESULT(0);
             }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
@@ -164,25 +138,20 @@ unsafe extern "system" fn demo_wnd_proc(
                 let height = client_rect.bottom - client_rect.top;
 
                 if width > 0 && height > 0 {
-                    unsafe {
-                        let mem_dc = CreateCompatibleDC(Some(hdc));
-                        let mem_bmp = CreateCompatibleBitmap(hdc, width, height);
-                        let old_bmp = SelectObject(mem_dc, HGDIOBJ(mem_bmp.0));
+                    let mut bb_lock = shared.backbuffer.lock();
+                    let mem_dc = bb_lock.prepare(hdc, width, height);
 
-                        let brush = CreateSolidBrush(COLORREF(0x00161413)); // Graphite Canvas
+                    let brush = unsafe { CreateSolidBrush(COLORREF(0x00161413)) }; // Graphite Canvas
+                    unsafe {
                         FillRect(mem_dc, &client_rect, brush);
                         let _ = DeleteObject(HGDIOBJ(brush.0));
-
-                        let gui_lock = shared.gui.lock();
-                        gui_lock.render(mem_dc);
-                        drop(gui_lock);
-
-                        let _ = BitBlt(hdc, 0, 0, width, height, Some(mem_dc), 0, 0, SRCCOPY);
-
-                        SelectObject(mem_dc, old_bmp);
-                        let _ = DeleteObject(HGDIOBJ(mem_bmp.0));
-                        let _ = DeleteDC(mem_dc);
                     }
+
+                    let gui_lock = shared.gui.lock();
+                    gui_lock.render(mem_dc);
+                    drop(gui_lock);
+
+                    bb_lock.present(hdc, width, height);
                 }
 
                 unsafe {
@@ -191,7 +160,6 @@ unsafe extern "system" fn demo_wnd_proc(
                 return LRESULT(0);
             }
             WM_DESTROY => {
-                println!("[Trace:WndProc] -> WM_DESTROY");
                 unsafe { PostQuitMessage(0) };
                 return LRESULT(0);
             }
@@ -268,6 +236,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shared = Arc::new(DemoShared {
         gui: Mutex::new(gui),
         running: AtomicBool::new(true),
+        backbuffer: Mutex::new(GdiBackbuffer::new()),
     });
 
     let hinstance = unsafe { GetModuleHandleW(PCWSTR::null()) }?;

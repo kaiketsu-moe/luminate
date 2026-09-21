@@ -46,6 +46,8 @@ pub struct GuiContext {
     pub entrypoint_path: Option<PathBuf>,
     pub hmr_watcher: Option<HmrWatcher>,
     pub dpi_scale: f32,
+    pub is_dirty: bool,
+    pub last_state: Option<serde_json::Value>,
 }
 
 impl GuiContext {
@@ -88,7 +90,18 @@ impl GuiContext {
             entrypoint_path: None,
             hmr_watcher: None,
             dpi_scale: 1.0,
+            is_dirty: true,
+            last_state: None,
         })
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.is_dirty || self.script_engine.is_dirty()
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.is_dirty = true;
+        self.script_engine.mark_dirty();
     }
 
     pub fn dpi_scale(&self) -> f32 {
@@ -214,12 +227,26 @@ impl GuiContext {
         }
     }
 
-    /// Обновление интерфейса: опрос HMR, вызов Lua скрипта `render(state)` и вычисление Flexbox геометрии
+    /// Обновление интерфейса: опрос HMR, вызов Lua скрипта `render(state)` и вычисление Flexbox геометрии.
+    /// Возвращает `true`, если интерфейс действительно изменился и требует перерисовки (`WM_PAINT`).
     pub fn update(&mut self, state: &serde_json::Value, width: f32, height: f32) -> bool {
         let hmr_reloaded = self.poll_hmr();
+        let size_changed = (self.width - width).abs() > 0.001 || (self.height - height).abs() > 0.001;
+        let state_changed = match &self.last_state {
+            Some(last) => last != state,
+            None => true,
+        };
+        let script_dirty = self.script_engine.is_dirty();
+
+        if !self.is_dirty && !script_dirty && !hmr_reloaded && !size_changed && !state_changed {
+            return false;
+        }
 
         self.width = width;
         self.height = height;
+        self.last_state = Some(state.clone());
+        self.is_dirty = false;
+        self.script_engine.clear_dirty();
 
         let mut props = state.clone();
         if let Some(obj) = props.as_object_mut() {
@@ -229,7 +256,7 @@ impl GuiContext {
 
         if let Ok(tree) = self.script_engine.render_tree(&props) {
             let _ = self.layout_engine.compute(&tree, width, height);
-            self.layouts = self.layout_engine.layouts().clone();
+            std::mem::swap(&mut self.layouts, self.layout_engine.layouts_mut());
             self.current_draw_list = self.compile_draw_list(&tree);
             self.current_tree = Some(tree);
             true
@@ -1034,25 +1061,30 @@ impl GuiContext {
     }
 
     #[cfg(windows)]
-    fn execute_ui_actions(&self, hwnd: HWND, actions: Vec<UiAction>) {
+    fn execute_ui_actions(&mut self, hwnd: HWND, actions: Vec<UiAction>) {
         for action in actions {
             match action {
                 UiAction::TriggerEvent { event, payload } => {
-                    println!("[Trace:Action] Triggering Lua event '{}'...", event);
+                    self.is_dirty = true;
                     let _ = self.script_engine.trigger_event(&event, &payload);
-                    println!("[Trace:Action] Event '{}' finished.", event);
+                    unsafe {
+                        let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+                    }
                 }
                 UiAction::CaptureMouse => unsafe {
-                    println!("[Trace:Action] SetCapture(hwnd)...");
                     if GetCapture() != hwnd {
                         SetCapture(hwnd);
                     }
-                    println!("[Trace:Action] SetCapture done.");
                 },
                 UiAction::ReleaseMouse => {
                     // ReleaseCapture вызывается оконным циклом асинхронно
                 },
-                UiAction::Repaint => {}
+                UiAction::Repaint => {
+                    self.is_dirty = true;
+                    unsafe {
+                        let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
             }
         }
     }

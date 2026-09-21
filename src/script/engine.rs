@@ -8,6 +8,7 @@ use crate::tree::node::UiNode;
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, Value};
 use parking_lot::RwLock;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub type NativeHandler = Arc<dyn Fn(&serde_json::Value) -> std::result::Result<serde_json::Value, String> + Send + Sync>;
@@ -25,6 +26,7 @@ pub struct ScriptEngine {
     custom_registry: CustomElementRegistry,
     mode: Arc<RwLock<EngineMode>>,
     dpi_scale: Arc<RwLock<f32>>,
+    dirty: Arc<AtomicBool>,
 }
 
 impl ScriptEngine {
@@ -55,8 +57,9 @@ impl ScriptEngine {
         let commands = Arc::new(RwLock::new(HashMap::new()));
         let mode_lock = Arc::new(RwLock::new(mode));
         let dpi_scale = Arc::new(RwLock::new(1.0));
+        let dirty = Arc::new(AtomicBool::new(true));
 
-        Self::setup_globals_in_lua(&lua, &commands, &assets, mode, &dpi_scale)?;
+        Self::setup_globals_in_lua(&lua, &commands, &assets, mode, &dpi_scale, &dirty)?;
 
         let inner = Arc::new(RwLock::new(ScriptEngineInner {
             lua,
@@ -70,7 +73,20 @@ impl ScriptEngine {
             custom_registry,
             mode: mode_lock,
             dpi_scale,
+            dirty,
         })
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Acquire)
+    }
+
+    pub fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::Release);
+    }
+
+    pub fn clear_dirty(&self) {
+        self.dirty.store(false, Ordering::Release);
     }
 
     pub fn dpi_scale(&self) -> f32 {
@@ -120,6 +136,7 @@ impl ScriptEngine {
         assets: &AssetManager,
         mode: EngineMode,
         dpi_scale: &Arc<RwLock<f32>>,
+        dirty: &Arc<AtomicBool>,
     ) -> Result<()> {
         let globals = lua.globals();
 
@@ -130,7 +147,9 @@ impl ScriptEngine {
 
         // 2. Native invoke command handler
         let commands_clone = commands.clone();
+        let dirty_clone = dirty.clone();
         let invoke_fn = lua.create_function(move |l, (cmd, payload): (String, Value)| {
+            dirty_clone.store(true, Ordering::Release);
             let json_val: serde_json::Value = match payload {
                 Value::Nil => serde_json::Value::Null,
                 _ => l.from_value(payload)?,
@@ -155,6 +174,15 @@ impl ScriptEngine {
         engine_table.set("is_debug", mode.is_debug())?;
         engine_table.set("is_release", mode.is_release())?;
         engine_table.set("invoke", invoke_fn)?;
+
+        // Repaint / dirty flag controls
+        let dirty_request = dirty.clone();
+        let repaint_fn = lua.create_function(move |_, ()| {
+            dirty_request.store(true, Ordering::Release);
+            Ok(())
+        })?;
+        engine_table.set("repaint", repaint_fn.clone())?;
+        engine_table.set("request_paint", repaint_fn)?;
 
         // 3. Pointer and cursor control
         let set_pointer_fn = lua.create_function(|_l, shape_name: String| {
@@ -374,7 +402,7 @@ impl ScriptEngine {
         // 3. Compile in a fresh Lua VM
         let new_lua = Lua::new();
         let mode = *self.mode.read();
-        Self::setup_globals_in_lua(&new_lua, &self.commands, &self.assets, mode, &self.dpi_scale)?;
+        Self::setup_globals_in_lua(&new_lua, &self.commands, &self.assets, mode, &self.dpi_scale, &self.dirty)?;
 
         // Execute new script — if it fails, error is returned here, keeping current VM untouched!
         new_lua.load(new_script).exec()?;
@@ -394,6 +422,7 @@ impl ScriptEngine {
             inner.last_script = Some(new_script.to_string());
         }
 
+        self.mark_dirty();
         Ok(())
     }
 
@@ -410,6 +439,7 @@ impl ScriptEngine {
     }
 
     pub fn trigger_event(&self, event_name: &str, payload: &serde_json::Value) -> Result<()> {
+        self.mark_dirty();
         let inner = self.inner.read();
         let globals = inner.lua.globals();
         if let Ok(handler) = globals.get::<Function>(event_name) {

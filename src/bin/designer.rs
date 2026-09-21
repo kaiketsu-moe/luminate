@@ -1,4 +1,4 @@
-use luminate::{AssetManager, EngineMode, GuiContext};
+use luminate::{AssetManager, EngineMode, GdiBackbuffer, GuiContext};
 use parking_lot::Mutex;
 use serde_json::json;
 use std::fs;
@@ -15,15 +15,16 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetWindowLongPtrW,
-    PeekMessageW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE,
-    SW_SHOW, WM_DESTROY, WM_PAINT, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
+    GetWindowLongPtrW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow,
+    TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, SW_SHOW,
+    WM_DESTROY, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 struct DesignerShared {
     gui: Mutex<GuiContext>,
     running: AtomicBool,
+    backbuffer: Mutex<GdiBackbuffer>,
 }
 
 unsafe extern "system" fn designer_wnd_proc(
@@ -40,19 +41,41 @@ unsafe extern "system" fn designer_wnd_proc(
             return res;
         }
 
+        if msg == WM_SIZE {
+            shared.gui.lock().mark_dirty();
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            return LRESULT(0);
+        }
+
         if msg == WM_PAINT {
             let mut ps = PAINTSTRUCT::default();
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
 
-            let brush = unsafe { CreateSolidBrush(COLORREF(0x00161413)) };
             let mut client_rect = RECT::default();
             unsafe {
                 let _ = GetClientRect(hwnd, &mut client_rect);
-                FillRect(hdc, &client_rect, brush);
-                let _ = DeleteObject(HGDIOBJ(brush.0));
             }
+            let width = client_rect.right - client_rect.left;
+            let height = client_rect.bottom - client_rect.top;
 
-            shared.gui.lock().render(hdc);
+            if width > 0 && height > 0 {
+                let mut bb_lock = shared.backbuffer.lock();
+                let mem_dc = bb_lock.prepare(hdc, width, height);
+
+                let brush = unsafe { CreateSolidBrush(COLORREF(0x00161413)) };
+                unsafe {
+                    FillRect(mem_dc, &client_rect, brush);
+                    let _ = DeleteObject(HGDIOBJ(brush.0));
+                }
+
+                let gui_lock = shared.gui.lock();
+                gui_lock.render(mem_dc);
+                drop(gui_lock);
+
+                bb_lock.present(hdc, width, height);
+            }
 
             unsafe {
                 let _ = EndPaint(hwnd, &ps);
@@ -101,43 +124,70 @@ fn resolve_script_path() -> PathBuf {
         }
     }
 
-    PathBuf::from("scripts/main.lua")
+    PathBuf::from("app.lua")
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     luminate::platform::enable_dpi_awareness();
 
-    println!("=== Lua GUI Live Designer & Preview Tool (GuiContext with HMR) ===");
+    println!("=== Live UI Designer & Preview Tool ===");
 
     let assets_dir = resolve_assets_dir();
-    let display_assets = fs::canonicalize(&assets_dir).unwrap_or(assets_dir.clone());
-    println!("Assets directory: {:?}", display_assets);
+    let script_path = resolve_script_path();
+
+    println!("Assets directory: {:?}", assets_dir);
+    println!("Script entrypoint: {:?}", script_path);
 
     let assets = AssetManager::new();
     assets.add_search_dir(&assets_dir);
-    assets.add_search_dir("scripts");
-    assets.add_search_dir(".");
-
-    let script_path = resolve_script_path();
-    let display_path = fs::canonicalize(&script_path).unwrap_or(script_path.clone());
-    println!("Watching script & modules: {:?}", display_path);
-
-    let mut gui = GuiContext::with_options(assets, Default::default(), EngineMode::Debug)?;
-    if script_path.exists() {
-        if let Err(e) = gui.load_script_file(&script_path) {
-            eprintln!("[Designer] Initial script load error: {:?}", e);
-        }
+    if let Some(parent) = script_path.parent() {
+        assets.add_search_dir(parent);
     }
-    gui.enable_hmr()?;
+
+    let mut gui = GuiContext::new(assets)?;
+    gui.set_mode(EngineMode::Debug);
+
+    let fallback_template = r#"
+        function render()
+            return ui.Window {
+                id = "designer_window",
+                title = "UI Designer",
+                children = {
+                    ui.Text { text = "Добро пожаловать в Luminate Designer!" },
+                    ui.Button { label = "Кликни меня", on_click = "btn_click" }
+                }
+            }
+        end
+
+        function btn_click()
+            print("Кнопка нажата в дизайнере!")
+        end
+    "#;
+
+    if script_path.exists() {
+        println!("[Designer] Загрузка скрипта из {:?}", script_path);
+        gui.load_script_file(&script_path)?;
+    } else {
+        println!("[Designer] Файл {:?} не найден, создаем шаблон...", script_path);
+        let _ = fs::write(&script_path, fallback_template);
+        gui.load_script_file(&script_path)?;
+    }
+
+    if let Err(e) = gui.enable_hmr() {
+        eprintln!("[HMR] Не удалось включить автоперезагрузку: {:?}", e);
+    } else {
+        println!("[HMR] Live Hot-Reloading активирован!");
+    }
 
     let shared = Arc::new(DesignerShared {
         gui: Mutex::new(gui),
         running: AtomicBool::new(true),
+        backbuffer: Mutex::new(GdiBackbuffer::new()),
     });
 
     let hinstance = unsafe { GetModuleHandleW(PCWSTR::null()) }?;
-    let class_name = w!("LuaGuiDesignerClass");
+    let class_name = w!("LuaGuiDesignerWindowClass");
 
     let wnd_class = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -210,19 +260,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let mut msg = MSG::default();
-    while shared.running.load(Ordering::Relaxed) {
-        unsafe {
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                if msg.message == windows::Win32::UI::WindowsAndMessaging::WM_QUIT {
-                    shared.running.store(false, Ordering::Relaxed);
-                    break;
-                }
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
+    unsafe {
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
-        thread::sleep(Duration::from_millis(5));
     }
 
+    shared.running.store(false, Ordering::Relaxed);
     Ok(())
 }
