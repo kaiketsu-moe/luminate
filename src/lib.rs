@@ -23,7 +23,15 @@ pub use input::{ActiveDrag, HitAction, InputContext, PointerShape, UiAction};
 pub use layout::LayoutEngine;
 #[cfg(windows)]
 pub use platform::{GdiBackbuffer, Win32WindowApp};
-pub use render::{DrawCmd, DrawList, DrawRect, DrawVec2, FontCache, Win32GdiRenderer};
+pub use render::{
+    DrawCmd, DrawList, DrawRect, DrawVec2, FontCache, GlyphInfo, GpuDrawCall, GpuFontAtlasData,
+    GpuMesh, GpuVertex, Win32GdiRenderer,
+};
+#[cfg(windows)]
+pub use render::{
+    Dx11DeviceContext, Dx12DeviceContext, DxDrawCall, DxMesh, DxVertex, Win32Dx11Renderer,
+    Win32Dx12Renderer, Win32OpenGLRenderer, Win32VulkanRenderer,
+};
 pub use script::ScriptEngine;
 pub use tree::{
     BaseWidget, ButtonBase, CardBase, CustomRenderHandler, ElementKind, FlexDirection, NodeStyle,
@@ -709,5 +717,50 @@ mod tests {
         // 4. Проверяем разрешение курсора Hand для кастомного виджета
         let cursor = input.resolve_cursor(root, &test_layouts, layout.x + 10.0, layout.y + 10.0);
         assert_eq!(cursor, PointerShape::Hand, "Custom button must yield Hand cursor");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_dx11_mesh_and_constant_buffer() {
+        use crate::render::backends::dx11::{DxMesh, DxConstantBuffer};
+
+        // 1. Проверяем расчет матрицы ортографической проекции
+        let cb = DxConstantBuffer::orthographic(800.0, 600.0);
+        assert_eq!(cb.projection_matrix[0][0], 2.0 / 800.0);
+        assert_eq!(cb.projection_matrix[1][1], -2.0 / 600.0);
+        assert_eq!(cb.projection_matrix[3][0], -1.0);
+        assert_eq!(cb.projection_matrix[3][1], 1.0);
+
+        // 2. Проверяем генерацию вершин и индексов в DxMesh
+        let mut mesh = DxMesh::new();
+
+        // Добавляем прямоугольник
+        mesh.add_rect_filled(&DrawRect::new(10.0, 10.0, 100.0, 50.0), &Color::RED);
+        assert_eq!(mesh.vertices.len(), 4);
+        assert_eq!(mesh.indices.len(), 6);
+        assert_eq!(mesh.draw_calls.len(), 1);
+        assert_eq!(mesh.draw_calls[0].index_count, 6);
+
+        // Добавляем линию
+        mesh.add_line(&DrawVec2::new(0.0, 0.0), &DrawVec2::new(100.0, 100.0), 2.0, &Color::GREEN);
+        assert_eq!(mesh.vertices.len(), 8);
+        assert_eq!(mesh.indices.len(), 12);
+        // Линия с тем же клипом и текстурой должна объединяться в один DrawCall (батчинг!)
+        assert_eq!(mesh.draw_calls.len(), 1);
+        assert_eq!(mesh.draw_calls[0].index_count, 12);
+
+        // Добавляем скругленный прямоугольник
+        mesh.add_rect_rounded_filled(&DrawRect::new(200.0, 200.0, 80.0, 80.0), 8.0, &Color::BLUE);
+        assert!(mesh.vertices.len() > 8);
+        assert!(mesh.indices.len() > 12);
+
+        // Добавляем круг
+        mesh.add_circle_filled(&DrawVec2::new(400.0, 300.0), 25.0, &Color::WHITE);
+        assert!(mesh.draw_calls[0].index_count > 20);
+
+        // Смена clip_rect порождает новый батч
+        mesh.set_clip_rect([50.0, 50.0, 200.0, 200.0]);
+        mesh.add_rect_filled(&DrawRect::new(60.0, 60.0, 40.0, 40.0), &Color::YELLOW);
+        assert_eq!(mesh.draw_calls.len(), 2);
     }
 }

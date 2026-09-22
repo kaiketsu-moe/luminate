@@ -1,0 +1,146 @@
+#![allow(unsafe_op_in_unsafe_fn)]
+
+use windows::core::Interface;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12CreateDevice, ID3D12CommandAllocator, ID3D12CommandQueue, ID3D12DescriptorHeap,
+    ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource, D3D12_COMMAND_LIST_TYPE_DIRECT,
+    D3D12_COMMAND_QUEUE_DESC, D3D12_DESCRIPTOR_HEAP_DESC, D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+    D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIFactory4, IDXGISwapChain3, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+};
+
+pub const FRAME_COUNT: usize = 2;
+
+pub struct Dx12DeviceContext {
+    pub device: ID3D12Device,
+    pub command_queue: ID3D12CommandQueue,
+    pub swap_chain: Option<IDXGISwapChain3>,
+    pub rtv_heap: Option<ID3D12DescriptorHeap>,
+    pub rtv_descriptor_size: usize,
+    pub render_targets: [Option<ID3D12Resource>; FRAME_COUNT],
+    pub command_allocators: [Option<ID3D12CommandAllocator>; FRAME_COUNT],
+    pub command_list: Option<ID3D12GraphicsCommandList>,
+    pub frame_index: usize,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Dx12DeviceContext {
+    pub unsafe fn new_for_hwnd(
+        hwnd: HWND,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let w = width.max(1);
+        let h = height.max(1);
+
+        // 1. DXGI Factory
+        let factory: IDXGIFactory4 = CreateDXGIFactory1()?;
+
+        // 2. Direct3D 12 Device
+        let mut device_opt: Option<ID3D12Device> = None;
+        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device_opt)?;
+        let device = device_opt.ok_or_else(|| "Failed to create ID3D12Device")?;
+
+        // 3. Command Queue
+        let queue_desc = D3D12_COMMAND_QUEUE_DESC {
+            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+            ..Default::default()
+        };
+        let command_queue: ID3D12CommandQueue = device.CreateCommandQueue(&queue_desc)?;
+
+        // 4. SwapChain для HWND
+        let swap_desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: w,
+            Height: h,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: FRAME_COUNT as u32,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            ..Default::default()
+        };
+
+        let swap_chain_1 = factory.CreateSwapChainForHwnd(&command_queue, hwnd, &swap_desc, None, None)?;
+        let swap_chain: IDXGISwapChain3 = swap_chain_1.cast()?;
+        let frame_index = swap_chain.GetCurrentBackBufferIndex() as usize;
+
+        // 5. RTV Descriptor Heap
+        let rtv_desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            NumDescriptors: FRAME_COUNT as u32,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+            NodeMask: 0,
+        };
+        let rtv_heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&rtv_desc)?;
+        let rtv_descriptor_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
+
+        // 6. RTV дескрипторы для кадровых буферов
+        let mut rtv_handle = rtv_heap.GetCPUDescriptorHandleForHeapStart();
+        let mut render_targets: [Option<ID3D12Resource>; FRAME_COUNT] = [None, None];
+
+        for n in 0..FRAME_COUNT {
+            let buffer: ID3D12Resource = swap_chain.GetBuffer(n as u32)?;
+            device.CreateRenderTargetView(&buffer, None, rtv_handle);
+            render_targets[n] = Some(buffer);
+            rtv_handle.ptr += rtv_descriptor_size;
+        }
+
+        // 7. Command Allocators и Command List
+        let mut allocators: [Option<ID3D12CommandAllocator>; FRAME_COUNT] = [None, None];
+        for n in 0..FRAME_COUNT {
+            let alloc: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+            allocators[n] = Some(alloc);
+        }
+
+        let cmd_list: ID3D12GraphicsCommandList = device.CreateCommandList(
+            0,
+            D3D12_COMMAND_LIST_TYPE_DIRECT,
+            allocators[frame_index].as_ref().unwrap(),
+            None,
+        )?;
+        cmd_list.Close()?;
+
+        Ok(Self {
+            device,
+            command_queue,
+            swap_chain: Some(swap_chain),
+            rtv_heap: Some(rtv_heap),
+            rtv_descriptor_size,
+            render_targets,
+            command_allocators: allocators,
+            command_list: Some(cmd_list),
+            frame_index,
+            width: w,
+            height: h,
+        })
+    }
+
+    pub fn from_existing(
+        device: ID3D12Device,
+        command_queue: ID3D12CommandQueue,
+        command_list: ID3D12GraphicsCommandList,
+    ) -> Self {
+        Self {
+            device,
+            command_queue,
+            swap_chain: None,
+            rtv_heap: None,
+            rtv_descriptor_size: 0,
+            render_targets: [None, None],
+            command_allocators: [None, None],
+            command_list: Some(command_list),
+            frame_index: 0,
+            width: 0,
+            height: 0,
+        }
+    }
+}

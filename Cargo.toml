@@ -22,6 +22,8 @@ log = "0.4"
 env_logger = "0.11"
 notify = "8.2.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+fontdue = "0.9"
+ash = "0.38"
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62.2"
@@ -30,10 +32,20 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_GdiPlus",
     "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_Security",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_HiDpi",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_OpenGL",
 ]
 
 [[bin]]
@@ -47,3 +59,35 @@ path = "examples/basic.rs"
 [[example]]
 name = "demo_menu"
 path = "examples/demo_menu.rs"
+
+[[example]]
+name = "dx11_pure"
+path = "examples/dx11/pure.rs"
+
+[[example]]
+name = "dx11_lua"
+path = "examples/dx11/lua.rs"
+
+[[example]]
+name = "opengl_pure"
+path = "examples/opengl/pure.rs"
+
+[[example]]
+name = "opengl_lua"
+path = "examples/opengl/lua.rs"
+
+[[example]]
+name = "dx12_pure"
+path = "examples/dx12/pure.rs"
+
+[[example]]
+name = "dx12_lua"
+path = "examples/dx12/lua.rs"
+
+[[example]]
+name = "vulkan_pure"
+path = "examples/vulkan/pure.rs"
+
+[[example]]
+name = "vulkan_lua"
+path = "examples/vulkan/lua.rs"
