@@ -6,23 +6,24 @@ use crate::render::backends::dx11::device::Dx11DeviceContext;
 use crate::render::backends::dx11::font_atlas::DxFontAtlas;
 use crate::render::backends::dx11::mesh::DxMesh;
 use crate::render::backends::dx11::shaders::{compile_shader, DxConstantBuffer, HLSL_2D_SHADER};
+use crate::render::backends::dx11::state::Dx11StateGuard;
 use crate::render::draw_list::{DrawCmd, DrawList, DrawRect};
 use std::mem::size_of;
 use windows::core::PCSTR;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout,
-    ID3D11PixelShader, ID3D11RasterizerState, ID3D11SamplerState, ID3D11VertexShader,
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_INDEX_BUFFER, D3D11_BIND_VERTEX_BUFFER,
-    D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD,
-    D3D11_BLEND_SRC_ALPHA, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
+    ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_INDEX_BUFFER,
+    D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE,
+    D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
     D3D11_CPU_ACCESS_WRITE, D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-    D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA,
-    D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
-    D3D11_SAMPLER_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DYNAMIC,
-    D3D11_VIEWPORT,
+    D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA, D3D11_MAP_WRITE_DISCARD,
+    D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32_FLOAT;
+use windows::Win32::Graphics::Dxgi::IDXGISwapChain;
 
 pub struct Win32Dx11Renderer {
     pub device_ctx: Dx11DeviceContext,
@@ -63,6 +64,22 @@ impl Win32Dx11Renderer {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let device_ctx = Dx11DeviceContext::from_existing(device, context);
         Self::init_with_context(device_ctx, assets)
+    }
+
+    /// Инициализация DX11-рендерера напрямую из существующего SwapChain (для хуков Present в играх)
+    pub unsafe fn from_swap_chain(
+        swap_chain: &IDXGISwapChain,
+        assets: &AssetManager,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let device_ctx = Dx11DeviceContext::from_swap_chain(swap_chain)?;
+        Self::init_with_context(device_ctx, assets)
+    }
+
+    /// Сброс кэшированного RenderTargetView.
+    /// ОБЯЗАТЕЛЬНО вызывать перед `swap_chain.ResizeBuffers(...)` в хуках изменения разрешения игры,
+    /// чтобы не вызывать ошибку DXGI_ERROR_INVALID_CALL.
+    pub fn release_render_target(&mut self) {
+        self.device_ctx.release_render_target();
     }
 
     unsafe fn init_with_context(
@@ -326,7 +343,7 @@ impl Win32Dx11Renderer {
         }
     }
 
-    /// Выполнение аппаратного рендера на GPU через Direct3D 11
+    /// Выполнение аппаратного рендера на GPU через Direct3D 11 в собственное окно HWND (с вызовом Present)
     pub unsafe fn render(
         &mut self,
         width: f32,
@@ -334,8 +351,6 @@ impl Win32Dx11Renderer {
         clear_color: Option<Color>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let context = &self.device_ctx.context;
-        let device = &self.device_ctx.device;
-
         let w = width.max(1.0);
         let h = height.max(1.0);
 
@@ -359,7 +374,90 @@ impl Win32Dx11Renderer {
             context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
         }
 
-        // 3. Установка состояний OM, RS, шейдеров и семплера
+        // 3. Отрисовка геометрии
+        self.draw_mesh(w, h)?;
+
+        // 4. Present (аппаратный VSync)
+        let sync_interval = if self.vsync_enabled { 1 } else { 0 };
+        self.device_ctx.present(sync_interval);
+
+        Ok(())
+    }
+
+    /// Отрисовка оверлея непосредственно в существующий `IDXGISwapChain` (для вызова внутри хука `Present`).
+    ///
+    /// Особенности:
+    /// - Автоматически сохраняет и восстанавливает всё состояние конвейера хост-игры (`Dx11StateGuard`).
+    /// - Создает и кэширует `ID3D11RenderTargetView` на буфер SwapChain.
+    /// - Автоматически определяет ширину и высоту кадра из BackBuffer.
+    /// - Не очищает экран игры (сохраняет кадр игры под меню).
+    /// - **НЕ** вызывает `swap_chain.Present()`.
+    pub unsafe fn render_to_swap_chain(
+        &mut self,
+        swap_chain: &IDXGISwapChain,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = Dx11StateGuard::capture(&self.device_ctx.context);
+
+        let (rtv, w, h) = self.device_ctx.ensure_rtv(swap_chain)?;
+        let rtv_clone = rtv.clone();
+        let width = w as f32;
+        let height = h as f32;
+
+        let vp = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: width,
+            Height: height,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        self.device_ctx.context.RSSetViewports(Some(&[vp]));
+        self.device_ctx.context.OMSetRenderTargets(Some(&[Some(rtv_clone)]), None);
+
+        self.draw_mesh(width, height)?;
+
+        Ok(())
+    }
+
+    /// Отрисовка оверлея в произвольный существующий `ID3D11RenderTargetView`.
+    ///
+    /// Сохраняет и восстанавливает стейт конвейера хоста (`Dx11StateGuard`), не очищает буфер
+    /// и не вызывает `Present`.
+    pub unsafe fn render_to_rtv(
+        &mut self,
+        rtv: &ID3D11RenderTargetView,
+        width: f32,
+        height: f32,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = Dx11StateGuard::capture(&self.device_ctx.context);
+
+        let w = width.max(1.0);
+        let h = height.max(1.0);
+
+        let vp = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: w,
+            Height: h,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        self.device_ctx.context.RSSetViewports(Some(&[vp]));
+        self.device_ctx.context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+
+        self.draw_mesh(w, h)?;
+
+        Ok(())
+    }
+
+    /// Внутренний низкоуровневый пайплайн отрисовки геометрии Luminate
+    unsafe fn draw_mesh(&mut self, width: f32, height: f32) -> Result<(), Box<dyn std::error::Error>> {
+        let context = &self.device_ctx.context;
+        let device = &self.device_ctx.device;
+        let w = width.max(1.0);
+        let h = height.max(1.0);
+
+        // 1. Установка состояний OM, RS, шейдеров и семплера
         let blend_factor = [0.0f32; 4];
         context.OMSetBlendState(self.blend_state.as_ref(), Some(&blend_factor), 0xFFFFFFFF);
         context.RSSetState(self.rasterizer_state.as_ref());
@@ -368,7 +466,7 @@ impl Win32Dx11Renderer {
         context.IASetInputLayout(self.input_layout.as_ref());
         context.PSSetSamplers(0, Some(&[self.sampler_state.clone()]));
 
-        // 4. Обновление константного буфера проекции
+        // 2. Обновление константного буфера проекции
         if let Some(ref cb) = self.constant_buffer {
             let cb_data = DxConstantBuffer::orthographic(w, h);
             let mut mapped = windows::Win32::Graphics::Direct3D11::D3D11_MAPPED_SUBRESOURCE::default();
@@ -386,7 +484,7 @@ impl Win32Dx11Renderer {
             return Ok(());
         }
 
-        // 5. Загрузка вершин в динамический VertexBuffer (с реаллокацией при росте объема)
+        // 3. Загрузка вершин в динамический VertexBuffer (с реаллокацией при росте объема)
         let vtx_count = self.mesh.vertices.len();
         if self.vertex_buffer.is_none() || self.vertex_buffer_capacity < vtx_count {
             self.vertex_buffer_capacity = (vtx_count + 1024).next_power_of_two();
@@ -417,7 +515,7 @@ impl Win32Dx11Renderer {
             context.IASetVertexBuffers(0, 1, Some(&Some(vb.clone())), Some(&stride), Some(&offset));
         }
 
-        // 6. Загрузка индексов в динамический IndexBuffer
+        // 4. Загрузка индексов в динамический IndexBuffer
         let idx_count = self.mesh.indices.len();
         if self.index_buffer.is_none() || self.index_buffer_capacity < idx_count {
             self.index_buffer_capacity = (idx_count + 2048).next_power_of_two();
@@ -453,7 +551,7 @@ impl Win32Dx11Renderer {
             context.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
         }
 
-        // 7. Исполнение батчей отрисовки
+        // 5. Исполнение батчей отрисовки
         for call in &self.mesh.draw_calls {
             if call.index_count == 0 {
                 continue;
@@ -477,10 +575,6 @@ impl Win32Dx11Renderer {
                 context.DrawIndexed(call.index_count, call.index_offset, 0);
             }
         }
-
-        // 8. Present (аппаратный VSync)
-        let sync_interval = if self.vsync_enabled { 1 } else { 0 };
-        self.device_ctx.present(sync_interval);
 
         Ok(())
     }

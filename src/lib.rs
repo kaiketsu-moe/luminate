@@ -29,7 +29,7 @@ pub use render::{
 };
 #[cfg(windows)]
 pub use render::{
-    Dx11DeviceContext, Dx12DeviceContext, DxDrawCall, DxMesh, DxVertex, Win32Dx11Renderer,
+    Dx11DeviceContext, Dx11StateGuard, Dx12DeviceContext, DxDrawCall, DxMesh, DxVertex, Win32Dx11Renderer,
     Win32Dx12Renderer, Win32VulkanRenderer,
 };
 pub use script::ScriptEngine;
@@ -767,6 +767,119 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
+    fn test_dx11_present_overlay_and_state_guard() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::Graphics::Direct3D11::D3D11_VIEWPORT;
+
+        let assets = AssetManager::new();
+        let hinstance = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(windows::core::PCWSTR::null()).unwrap() };
+        let class_name = windows::core::w!("Dx11OverlayTestClass");
+        unsafe extern "system" fn dummy_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, w, l) }
+        }
+        let wnd_class = windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW {
+            cbSize: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(dummy_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::RegisterClassExW(&wnd_class); }
+        let hwnd = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::CreateWindowExW(
+                Default::default(),
+                class_name,
+                windows::core::w!("Dx11OverlayTest"),
+                windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW,
+                0, 0, 400, 300,
+                None, None, Some(windows::Win32::Foundation::HINSTANCE(hinstance.0)), None,
+            ).unwrap()
+        };
+
+        // 1. Инициализируем рендерер для окна
+        let mut renderer = match unsafe { Win32Dx11Renderer::new_for_hwnd(hwnd, 400, 300, &assets) } {
+            Ok(r) => r,
+            Err(e) => {
+                println!("D3D11 device not available on this runner: {:?}", e);
+                return;
+            }
+        };
+
+        let swap_chain = renderer.device_ctx.swap_chain.clone().expect("SwapChain should exist");
+
+        // 2. Тестируем Dx11StateGuard: сохранение и восстановление вьюпорта
+        unsafe {
+            let context = &renderer.device_ctx.context;
+            let original_vp = D3D11_VIEWPORT {
+                TopLeftX: 12.0,
+                TopLeftY: 34.0,
+                Width: 200.0,
+                Height: 150.0,
+                MinDepth: 0.1,
+                MaxDepth: 0.9,
+            };
+            context.RSSetViewports(Some(&[original_vp]));
+
+            {
+                // Захватываем состояние
+                let guard = Dx11StateGuard::capture(context);
+
+                // Изменяем вьюпорт на другой
+                let altered_vp = D3D11_VIEWPORT {
+                    TopLeftX: 0.0,
+                    TopLeftY: 0.0,
+                    Width: 800.0,
+                    Height: 600.0,
+                    MinDepth: 0.0,
+                    MaxDepth: 1.0,
+                };
+                context.RSSetViewports(Some(&[altered_vp]));
+
+                // Проверяем, что вьюпорт действительно изменился
+                let mut check_vp = [D3D11_VIEWPORT::default(); 1];
+                let mut count = 1u32;
+                context.RSGetViewports(&mut count, Some(check_vp.as_mut_ptr()));
+                assert_eq!(check_vp[0].Width, 800.0);
+
+                // При выходе из блока guard сработает drop и вызовет restore
+                drop(guard);
+            }
+
+            // Проверяем, что исходный вьюпорт полностью восстановился!
+            let mut restored_vp = [D3D11_VIEWPORT::default(); 1];
+            let mut count = 1u32;
+            context.RSGetViewports(&mut count, Some(restored_vp.as_mut_ptr()));
+            assert_eq!(restored_vp[0].TopLeftX, 12.0);
+            assert_eq!(restored_vp[0].TopLeftY, 34.0);
+            assert_eq!(restored_vp[0].Width, 200.0);
+            assert_eq!(restored_vp[0].Height, 150.0);
+        }
+
+        // 3. Тестируем render_to_swap_chain (как в Present хуке)
+        let mut dl = DrawList::new();
+        dl.add_rect(DrawRect::new(20.0, 20.0, 150.0, 60.0), 4.0, Some(Color::rgba(0.2, 0.4, 0.8, 1.0)), None, 0.0);
+        dl.add_text("Overlay Menu", DrawRect::new(25.0, 25.0, 140.0, 30.0), None, 14.0, Color::WHITE, None, false, false);
+        renderer.compile_draw_list_to_mesh(&dl);
+
+        let res = unsafe { renderer.render_to_swap_chain(&swap_chain) };
+        assert!(res.is_ok(), "render_to_swap_chain failed: {:?}", res);
+
+        // 4. Тестируем сброс RenderTargetView перед ResizeBuffers
+        renderer.release_render_target();
+        assert!(renderer.device_ctx.render_target_view.is_none());
+
+        // 5. Повторный вызов render_to_swap_chain должен автоматически пересоздать RTV
+        let res2 = unsafe { renderer.render_to_swap_chain(&swap_chain) };
+        assert!(res2.is_ok(), "render_to_swap_chain after release failed: {:?}", res2);
+        assert!(renderer.device_ctx.render_target_view.is_some());
+
+        // 6. Тестируем инициализацию рендерера напрямую из SwapChain: Win32Dx11Renderer::from_swap_chain
+        let overlay_renderer = unsafe { Win32Dx11Renderer::from_swap_chain(&swap_chain, &assets) };
+        assert!(overlay_renderer.is_ok(), "from_swap_chain failed: {:?}", overlay_renderer.err());
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn test_vulkan_init_and_render_frame() {
         use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
         let assets = AssetManager::new();
@@ -805,6 +918,16 @@ mod tests {
                 match res {
                     Ok(_) => println!("Vulkan frame rendered successfully!"),
                     Err(e) => panic!("Vulkan render error: {:?}", e),
+                }
+
+                // Тестируем рендеринг оверлея перед vkQueuePresentKHR
+                let overlay_res = unsafe { renderer.render_to_queue_present(0, &[]) };
+                match overlay_res {
+                    Ok(sem) => {
+                        println!("Vulkan overlay rendered successfully, finished sem: {:?}", sem);
+                        assert_ne!(sem, ash::vk::Semaphore::null());
+                    }
+                    Err(e) => panic!("Vulkan overlay render error: {:?}", e),
                 }
             }
             Err(e) => {
@@ -857,7 +980,32 @@ mod tests {
         };
 
         match unsafe { Win32Dx12Renderer::new_for_hwnd(hwnd, 100, 100, &assets) } {
-            Ok(_) => println!("Win32Dx12Renderer initialized successfully!"),
+            Ok(mut renderer) => {
+                println!("Win32Dx12Renderer initialized successfully!");
+                let swap_chain = renderer.device_ctx.swap_chain.clone().expect("SwapChain should exist");
+                let command_queue = renderer.device_ctx.command_queue.clone();
+
+                // Тестируем render_to_swap_chain
+                let mut dl = DrawList::new();
+                dl.add_rect(DrawRect::new(5.0, 5.0, 40.0, 20.0), 0.0, Some(Color::rgba(0.2, 0.5, 0.8, 1.0)), None, 0.0);
+                renderer.compile_draw_list_to_mesh(&dl);
+
+                let res = unsafe { renderer.render_to_swap_chain(&swap_chain) };
+                assert!(res.is_ok(), "DX12 render_to_swap_chain failed: {:?}", res);
+
+                // Тестируем сброс render targets перед ResizeBuffers
+                renderer.release_render_targets();
+                assert!(renderer.device_ctx.render_targets[0].is_none());
+
+                // Повторный вызов должен пересоздать RTV
+                let res2 = unsafe { renderer.render_to_swap_chain(&swap_chain) };
+                assert!(res2.is_ok(), "DX12 render_to_swap_chain after release failed: {:?}", res2);
+                assert!(renderer.device_ctx.render_targets[0].is_some());
+
+                // Тестируем инициализацию из существующего SwapChain
+                let overlay_renderer = unsafe { Win32Dx12Renderer::from_swap_chain(&swap_chain, &command_queue, &assets) };
+                assert!(overlay_renderer.is_ok(), "Win32Dx12Renderer::from_swap_chain failed: {:?}", overlay_renderer.err());
+            }
             Err(e) => panic!("Win32Dx12Renderer error: {:?}", e),
         }
     }

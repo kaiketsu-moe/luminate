@@ -143,4 +143,114 @@ impl Dx12DeviceContext {
             height: 0,
         }
     }
+
+    /// Инициализация контекста напрямую из существующего `IDXGISwapChain3` и очереди команд (для хуков Present в играх)
+    pub unsafe fn from_swap_chain(
+        swap_chain: &IDXGISwapChain3,
+        command_queue: &ID3D12CommandQueue,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let device: ID3D12Device = swap_chain.GetDevice()?;
+        let frame_index = swap_chain.GetCurrentBackBufferIndex() as usize;
+
+        // RTV Heap
+        let rtv_desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            NumDescriptors: FRAME_COUNT as u32,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+            NodeMask: 0,
+        };
+        let rtv_heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&rtv_desc)?;
+        let rtv_descriptor_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
+
+        let mut rtv_handle = rtv_heap.GetCPUDescriptorHandleForHeapStart();
+        let mut render_targets: [Option<ID3D12Resource>; FRAME_COUNT] = [None, None];
+
+        let mut width = 0u32;
+        let mut height = 0u32;
+
+        for n in 0..FRAME_COUNT {
+            let buffer: ID3D12Resource = swap_chain.GetBuffer(n as u32)?;
+            if n == 0 {
+                let desc = buffer.GetDesc();
+                width = desc.Width as u32;
+                height = desc.Height;
+            }
+            device.CreateRenderTargetView(&buffer, None, rtv_handle);
+            render_targets[n] = Some(buffer);
+            rtv_handle.ptr += rtv_descriptor_size;
+        }
+
+        // Command Allocators и Command List
+        let mut allocators: [Option<ID3D12CommandAllocator>; FRAME_COUNT] = [None, None];
+        for n in 0..FRAME_COUNT {
+            let alloc: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+            allocators[n] = Some(alloc);
+        }
+
+        let cmd_list: ID3D12GraphicsCommandList = device.CreateCommandList(
+            0,
+            D3D12_COMMAND_LIST_TYPE_DIRECT,
+            allocators[frame_index.min(FRAME_COUNT - 1)].as_ref().unwrap(),
+            None,
+        )?;
+        cmd_list.Close()?;
+
+        Ok(Self {
+            device,
+            command_queue: command_queue.clone(),
+            swap_chain: Some(swap_chain.clone()),
+            rtv_heap: Some(rtv_heap),
+            rtv_descriptor_size,
+            render_targets,
+            command_allocators: allocators,
+            command_list: Some(cmd_list),
+            frame_index,
+            width,
+            height,
+        })
+    }
+
+    /// Обеспечение валидных RTV для заданного SwapChain.
+    /// Пересоздает RTV-дескрипторы буферов, если они были сброшены перед `ResizeBuffers`.
+    pub unsafe fn ensure_render_targets(
+        &mut self,
+        swap_chain: &IDXGISwapChain3,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if self.render_targets[0].is_none() {
+            if self.rtv_heap.is_none() {
+                let rtv_desc = D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                    NumDescriptors: FRAME_COUNT as u32,
+                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+                    NodeMask: 0,
+                };
+                let rtv_heap: ID3D12DescriptorHeap = self.device.CreateDescriptorHeap(&rtv_desc)?;
+                self.rtv_descriptor_size = self.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
+                self.rtv_heap = Some(rtv_heap);
+            }
+
+            let rtv_heap = self.rtv_heap.as_ref().unwrap();
+            let mut rtv_handle = rtv_heap.GetCPUDescriptorHandleForHeapStart();
+
+            for n in 0..FRAME_COUNT {
+                let buffer: ID3D12Resource = swap_chain.GetBuffer(n as u32)?;
+                if n == 0 {
+                    let desc = buffer.GetDesc();
+                    self.width = desc.Width as u32;
+                    self.height = desc.Height;
+                }
+                self.device.CreateRenderTargetView(&buffer, None, rtv_handle);
+                self.render_targets[n] = Some(buffer);
+                rtv_handle.ptr += self.rtv_descriptor_size;
+            }
+        }
+        self.frame_index = swap_chain.GetCurrentBackBufferIndex() as usize;
+        Ok(())
+    }
+
+    /// Сброс ссылок на буферы SwapChain.
+    /// ОБЯЗАТЕЛЬНО вызывать перед `swap_chain.ResizeBuffers(...)` в хуках игры!
+    pub fn release_render_targets(&mut self) {
+        self.render_targets = [None, None];
+    }
 }

@@ -10,7 +10,7 @@ use std::mem::size_of;
 use windows::core::{Interface, PCSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D12::{
-    ID3D12DescriptorHeap, ID3D12Fence, ID3D12PipelineState, ID3D12Resource, ID3D12RootSignature,
+    ID3D12CommandQueue, ID3D12DescriptorHeap, ID3D12Fence, ID3D12PipelineState, ID3D12Resource, ID3D12RootSignature,
     D3D12_BLEND_DESC, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD,
     D3D12_BLEND_SRC_ALPHA, D3D12_COLOR_WRITE_ENABLE_ALL,
     D3D12_CULL_MODE_NONE, D3D12_DESCRIPTOR_HEAP_DESC,
@@ -37,6 +37,7 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
 };
+use windows::Win32::Graphics::Dxgi::IDXGISwapChain3;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 const HLSL_DX12_SHADER: &str = r#"
@@ -107,6 +108,22 @@ impl Win32Dx12Renderer {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let device_ctx = Dx12DeviceContext::new_for_hwnd(hwnd, width, height)?;
         Self::init_with_context(device_ctx, assets)
+    }
+
+    /// Инициализация DX12-рендерера напрямую из существующего SwapChain и очереди команд (для хуков Present в играх)
+    pub unsafe fn from_swap_chain(
+        swap_chain: &IDXGISwapChain3,
+        command_queue: &ID3D12CommandQueue,
+        assets: &AssetManager,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let device_ctx = Dx12DeviceContext::from_swap_chain(swap_chain, command_queue)?;
+        Self::init_with_context(device_ctx, assets)
+    }
+
+    /// Сброс ссылок на буферы кадра.
+    /// ОБЯЗАТЕЛЬНО вызывать перед `swap_chain.ResizeBuffers(...)` в хуках изменения разрешения игры!
+    pub fn release_render_targets(&mut self) {
+        self.device_ctx.release_render_targets();
     }
 
     unsafe fn init_with_context(
@@ -545,18 +562,62 @@ impl Win32Dx12Renderer {
         height: f32,
         clear_color: Option<Color>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let frame_index = self.device_ctx.frame_index;
+        let w = width.max(1.0);
+        let h = height.max(1.0);
+
+        self.execute_render_pass(frame_index, w, h, clear_color)?;
+
+        if let Some(ref swap_chain) = self.device_ctx.swap_chain {
+            let sync = if self.vsync_enabled { 1 } else { 0 };
+            let _ = swap_chain.Present(sync, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0));
+            self.device_ctx.frame_index = swap_chain.GetCurrentBackBufferIndex() as usize;
+        }
+
+        Ok(())
+    }
+
+    /// Отрисовка оверлея непосредственно в SwapChain Direct3D 12 (для вызова внутри хука `Present`).
+    ///
+    /// Особенности:
+    /// - Автоматически обеспечивает валидность RTV для текущего кадра.
+    /// - Переводит барьер ресурса: PRESENT -> RENDER_TARGET.
+    /// - Отрисовывает интерфейс без очистки кадра игры (сохраняет графику игры под меню).
+    /// - Переводит барьер обратно: RENDER_TARGET -> PRESENT.
+    /// - Отправляет команды в очередь команд игры (`command_queue.ExecuteCommandLists`).
+    /// - **НЕ** вызывает `swap_chain.Present()`.
+    pub unsafe fn render_to_swap_chain(
+        &mut self,
+        swap_chain: &IDXGISwapChain3,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.device_ctx.ensure_render_targets(swap_chain)?;
+        let frame_index = swap_chain.GetCurrentBackBufferIndex() as usize;
+
+        let w = self.device_ctx.width.max(1) as f32;
+        let h = self.device_ctx.height.max(1) as f32;
+
+        self.execute_render_pass(frame_index, w, h, None)?;
+
+        Ok(())
+    }
+
+    /// Внутреннее исполнение командного листа рендера DX12 (барьеры, вьюпорт, батчи, сабмит, фенс)
+    unsafe fn execute_render_pass(
+        &mut self,
+        frame_index: usize,
+        w: f32,
+        h: f32,
+        clear_color: Option<Color>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let device = &self.device_ctx.device;
         let command_queue = &self.device_ctx.command_queue;
-        let frame_index = self.device_ctx.frame_index;
 
-        let allocator = self.device_ctx.command_allocators[frame_index].as_ref().unwrap();
+        let idx = frame_index.min(FRAME_COUNT - 1);
+        let allocator = self.device_ctx.command_allocators[idx].as_ref().unwrap();
         allocator.Reset()?;
 
         let cmd_list = self.device_ctx.command_list.as_ref().unwrap();
         cmd_list.Reset(allocator, &self.pso)?;
-
-        let w = width.max(1.0);
-        let h = height.max(1.0);
 
         // Viewport и Scissor
         let vp = D3D12_VIEWPORT {
@@ -570,7 +631,7 @@ impl Win32Dx12Renderer {
         cmd_list.RSSetViewports(&[vp]);
 
         // Transition: RenderTarget
-        if let Some(ref rt) = self.device_ctx.render_targets[frame_index] {
+        if let Some(ref rt) = self.device_ctx.render_targets[idx] {
             let barrier = D3D12_RESOURCE_BARRIER {
                 Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
                 Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
@@ -586,7 +647,7 @@ impl Win32Dx12Renderer {
             cmd_list.ResourceBarrier(&[barrier]);
 
             let mut rtv_handle = self.device_ctx.rtv_heap.as_ref().unwrap().GetCPUDescriptorHandleForHeapStart();
-            rtv_handle.ptr += frame_index * self.device_ctx.rtv_descriptor_size;
+            rtv_handle.ptr += idx * self.device_ctx.rtv_descriptor_size;
 
             if let Some(cc) = clear_color {
                 let rgba = [cc.r, cc.g, cc.b, cc.a];
@@ -734,7 +795,7 @@ impl Win32Dx12Renderer {
         }
 
         // Transition: Present
-        if let Some(ref rt) = self.device_ctx.render_targets[frame_index] {
+        if let Some(ref rt) = self.device_ctx.render_targets[idx] {
             let barrier = D3D12_RESOURCE_BARRIER {
                 Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
                 Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
@@ -753,16 +814,10 @@ impl Win32Dx12Renderer {
         cmd_list.Close()?;
         command_queue.ExecuteCommandLists(&[Some(cmd_list.cast()?)]);
 
-        if let Some(ref swap_chain) = self.device_ctx.swap_chain {
-            let sync = if self.vsync_enabled { 1 } else { 0 };
-            let _ = swap_chain.Present(sync, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0));
-            self.device_ctx.frame_index = swap_chain.GetCurrentBackBufferIndex() as usize;
-        }
-
         // Синхронизация GPU Fence
-        let fence_val = self.fence_values[frame_index] + 1;
+        let fence_val = self.fence_values[idx] + 1;
         command_queue.Signal(&self.fence, fence_val)?;
-        self.fence_values[frame_index] = fence_val;
+        self.fence_values[idx] = fence_val;
 
         if self.fence.GetCompletedValue() < fence_val {
             self.fence.SetEventOnCompletion(fence_val, self.fence_event)?;

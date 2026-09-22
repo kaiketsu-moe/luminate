@@ -8,7 +8,7 @@ pub mod vulkan;
 pub mod wgpu;
 
 #[cfg(windows)]
-pub use dx11::{Dx11DeviceContext, DxDrawCall, DxMesh, DxVertex, Win32Dx11Renderer};
+pub use dx11::{Dx11DeviceContext, Dx11StateGuard, DxDrawCall, DxMesh, DxVertex, Win32Dx11Renderer};
 #[cfg(windows)]
 pub use dx12::{Dx12DeviceContext, Win32Dx12Renderer};
 pub use gdi::Win32GdiRenderer;

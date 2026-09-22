@@ -6,7 +6,7 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDeviceAndSwapChain, ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView,
-    ID3D11Texture2D, D3D11_CREATE_DEVICE_FLAG,
+    ID3D11Texture2D, D3D11_CREATE_DEVICE_FLAG, D3D11_TEXTURE2D_DESC,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_MODE_DESC, DXGI_SAMPLE_DESC,
@@ -99,6 +99,56 @@ impl Dx11DeviceContext {
             width: 0,
             height: 0,
         }
+    }
+
+    /// Создание контекста из существующего `IDXGISwapChain` (например, при первом вызове перехваченного `Present`)
+    pub unsafe fn from_swap_chain(swap_chain: &IDXGISwapChain) -> Result<Self, Box<dyn std::error::Error>> {
+        let device: ID3D11Device = swap_chain.GetDevice()?;
+        let context: ID3D11DeviceContext = device.GetImmediateContext()?;
+
+        let back_buffer: ID3D11Texture2D = swap_chain.GetBuffer(0)?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        back_buffer.GetDesc(&mut desc);
+
+        let rtv = Self::create_rtv(&device, swap_chain)?;
+
+        Ok(Self {
+            device,
+            context,
+            swap_chain: Some(swap_chain.clone()),
+            render_target_view: Some(rtv),
+            width: desc.Width,
+            height: desc.Height,
+        })
+    }
+
+    /// Обеспечение валидного RenderTargetView для заданного SwapChain.
+    /// Если RTV уже есть, возвращает его и размеры. Если был сброшен (например, при resize),
+    /// пересоздает его из буфера SwapChain.
+    pub unsafe fn ensure_rtv(
+        &mut self,
+        swap_chain: &IDXGISwapChain,
+    ) -> Result<(&ID3D11RenderTargetView, u32, u32), Box<dyn std::error::Error>> {
+        if self.render_target_view.is_none() {
+            let back_buffer: ID3D11Texture2D = swap_chain.GetBuffer(0)?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            back_buffer.GetDesc(&mut desc);
+
+            let rtv = Self::create_rtv(&self.device, swap_chain)?;
+            self.render_target_view = Some(rtv);
+            self.width = desc.Width;
+            self.height = desc.Height;
+            if self.swap_chain.is_none() {
+                self.swap_chain = Some(swap_chain.clone());
+            }
+        }
+        Ok((self.render_target_view.as_ref().unwrap(), self.width, self.height))
+    }
+
+    /// Освобождение RenderTargetView.
+    /// ОБЯЗАТЕЛЬНО вызывать перед `swap_chain.ResizeBuffers(...)` в хуках изменения размера окна!
+    pub fn release_render_target(&mut self) {
+        self.render_target_view = None;
     }
 
     unsafe fn create_rtv(

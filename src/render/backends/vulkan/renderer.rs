@@ -29,6 +29,7 @@ pub struct Win32VulkanRenderer {
     pub swapchain_image_views: Vec<vk::ImageView>,
     pub framebuffers: Vec<vk::Framebuffer>,
     pub render_pass: vk::RenderPass,
+    pub overlay_render_pass: vk::RenderPass,
     pub descriptor_set_layout: vk::DescriptorSetLayout,
     pub pipeline_layout: vk::PipelineLayout,
     pub pipeline: vk::Pipeline,
@@ -210,6 +211,22 @@ impl Win32VulkanRenderer {
             .dependencies(std::slice::from_ref(&dependency));
 
         let render_pass = device.create_render_pass(&rp_info, None)?;
+
+        // 6b. Overlay Render Pass (AttachmentLoadOp::LOAD для рисования поверх кадра игры)
+        let overlay_attachment = vk::AttachmentDescription::default()
+            .format(vk::Format::B8G8R8A8_UNORM)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .load_op(vk::AttachmentLoadOp::LOAD)
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .initial_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+            .final_layout(vk::ImageLayout::PRESENT_SRC_KHR);
+
+        let overlay_rp_info = vk::RenderPassCreateInfo::default()
+            .attachments(std::slice::from_ref(&overlay_attachment))
+            .subpasses(std::slice::from_ref(&subpass))
+            .dependencies(std::slice::from_ref(&dependency));
+
+        let overlay_render_pass = device.create_render_pass(&overlay_rp_info, None)?;
 
         // 7. Framebuffers
         let mut framebuffers = Vec::with_capacity(swapchain_image_views.len());
@@ -549,6 +566,7 @@ impl Win32VulkanRenderer {
             swapchain_image_views,
             framebuffers,
             render_pass,
+            overlay_render_pass,
             descriptor_set_layout,
             pipeline_layout,
             pipeline,
@@ -743,9 +761,7 @@ impl Win32VulkanRenderer {
         height: f32,
         clear_color: Option<Color>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let device = &self.device;
-
-        device.wait_for_fences(&[self.in_flight_fence], true, u64::MAX)?;
+        self.device.wait_for_fences(&[self.in_flight_fence], true, u64::MAX)?;
 
         let (image_index, _) = match self.swapchain_loader.acquire_next_image(
             self.swapchain,
@@ -758,9 +774,148 @@ impl Win32VulkanRenderer {
             Err(e) => return Err(format!("AcquireNextImageKHR error: {:?}", e).into()),
         };
 
-        device.reset_fences(&[self.in_flight_fence])?;
+        self.device.reset_fences(&[self.in_flight_fence])?;
 
         let cmd = self.command_buffers[image_index as usize];
+        let fb = self.framebuffers[image_index as usize];
+
+        self.record_draw_commands(cmd, self.render_pass, fb, width, height, clear_color)?;
+
+        // Отправка в очередь
+        let wait_sems = [self.image_available_semaphore];
+        let wait_stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
+        let sig_sems = [self.render_finished_semaphore];
+        let cmds = [cmd];
+
+        let submit_info = [vk::SubmitInfo::default()
+            .wait_semaphores(&wait_sems)
+            .wait_dst_stage_mask(&wait_stages)
+            .command_buffers(&cmds)
+            .signal_semaphores(&sig_sems)];
+
+        self.device.queue_submit(self.queue, &submit_info, self.in_flight_fence)?;
+
+        // Present
+        let swapchains = [self.swapchain];
+        let image_indices = [image_index];
+        let present_info = vk::PresentInfoKHR::default()
+            .wait_semaphores(&sig_sems)
+            .swapchains(&swapchains)
+            .image_indices(&image_indices);
+
+        let _ = self.swapchain_loader.queue_present(self.queue, &present_info);
+
+        Ok(())
+    }
+
+    /// Отрисовка оверлея непосредственно перед вызовом `vkQueuePresentKHR`.
+    ///
+    /// Особенности:
+    /// - Использует `overlay_render_pass` с `AttachmentLoadOp::LOAD` (сохраняет отрендеренный кадр игры под меню).
+    /// - Записывает команды отрисовки меню в командный буфер.
+    /// - Ожидает завершения семафоров кадра игры (`wait_semaphores`).
+    /// - Сигнализирует `render_finished_semaphore`.
+    /// - Возвращает семафор завершения оверлея, который хук должен подставить в `VkPresentInfoKHR::pWaitSemaphores`!
+    /// - **НЕ** вызывает `queue_present`!
+    pub unsafe fn render_to_queue_present(
+        &mut self,
+        image_index: u32,
+        wait_semaphores: &[vk::Semaphore],
+    ) -> Result<vk::Semaphore, Box<dyn std::error::Error>> {
+        let idx = (image_index as usize).min(self.framebuffers.len().saturating_sub(1));
+
+        let cmd = self.command_buffers[idx];
+        let fb = self.framebuffers[idx];
+        let w = self.width as f32;
+        let h = self.height as f32;
+
+        self.record_draw_commands(cmd, self.overlay_render_pass, fb, w, h, None)?;
+
+        let wait_stages: Vec<vk::PipelineStageFlags> = (0..wait_semaphores.len())
+            .map(|_| vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+            .collect();
+        let sig_sems = [self.render_finished_semaphore];
+        let cmds = [cmd];
+
+        let submit_info = [vk::SubmitInfo::default()
+            .wait_semaphores(wait_semaphores)
+            .wait_dst_stage_mask(&wait_stages)
+            .command_buffers(&cmds)
+            .signal_semaphores(&sig_sems)];
+
+        self.device.queue_submit(self.queue, &submit_info, vk::Fence::null())?;
+
+        Ok(self.render_finished_semaphore)
+    }
+
+    /// Обновление изображений SwapChain и фреймбуферов при изменении разрешения окна игры (в хуке `vkCreateSwapchainKHR`)
+    pub unsafe fn update_swapchain(
+        &mut self,
+        swapchain: vk::SwapchainKHR,
+        width: u32,
+        height: u32,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let _ = self.device.device_wait_idle();
+
+        for &fb in &self.framebuffers {
+            self.device.destroy_framebuffer(fb, None);
+        }
+        self.framebuffers.clear();
+
+        for &iv in &self.swapchain_image_views {
+            self.device.destroy_image_view(iv, None);
+        }
+        self.swapchain_image_views.clear();
+
+        self.swapchain = swapchain;
+        self.width = width.max(1);
+        self.height = height.max(1);
+
+        let swapchain_images = self.swapchain_loader.get_swapchain_images(swapchain)?;
+        self.swapchain_images = swapchain_images;
+
+        for &img in &self.swapchain_images {
+            let iv_info = vk::ImageViewCreateInfo::default()
+                .image(img)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(vk::Format::B8G8R8A8_UNORM)
+                .subresource_range(
+                    vk::ImageSubresourceRange::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .level_count(1)
+                        .layer_count(1),
+                );
+            let iv = self.device.create_image_view(&iv_info, None)?;
+            self.swapchain_image_views.push(iv);
+        }
+
+        for &view in &self.swapchain_image_views {
+            let fb_attachments = [view];
+            let fb_info = vk::FramebufferCreateInfo::default()
+                .render_pass(self.render_pass)
+                .attachments(&fb_attachments)
+                .width(self.width)
+                .height(self.height)
+                .layers(1);
+            let fb = self.device.create_framebuffer(&fb_info, None)?;
+            self.framebuffers.push(fb);
+        }
+
+        Ok(())
+    }
+
+    /// Внутренняя запись команд отрисовки Luminate в CommandBuffer
+    unsafe fn record_draw_commands(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        render_pass: vk::RenderPass,
+        framebuffer: vk::Framebuffer,
+        width: f32,
+        height: f32,
+        clear_color: Option<Color>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let device = &self.device;
+
         device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())?;
 
         let begin_info = vk::CommandBufferBeginInfo::default()
@@ -770,25 +925,28 @@ impl Win32VulkanRenderer {
         let w = width.max(1.0);
         let h = height.max(1.0);
 
-        let clear_val = match clear_color {
-            Some(c) => vk::ClearValue {
+        let clear_val = match clear_color.as_ref() {
+            Some(c) => [vk::ClearValue {
                 color: vk::ClearColorValue {
                     float32: [c.r, c.g, c.b, c.a],
                 },
-            },
-            None => vk::ClearValue {
+            }],
+            None => [vk::ClearValue {
                 color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 0.0] },
-            },
+            }],
         };
 
-        let render_pass_begin_info = vk::RenderPassBeginInfo::default()
-            .render_pass(self.render_pass)
-            .framebuffer(self.framebuffers[image_index as usize])
+        let mut render_pass_begin_info = vk::RenderPassBeginInfo::default()
+            .render_pass(render_pass)
+            .framebuffer(framebuffer)
             .render_area(vk::Rect2D {
                 offset: vk::Offset2D { x: 0, y: 0 },
                 extent: vk::Extent2D { width: w as u32, height: h as u32 },
-            })
-            .clear_values(std::slice::from_ref(&clear_val));
+            });
+
+        if clear_color.is_some() {
+            render_pass_begin_info = render_pass_begin_info.clear_values(&clear_val);
+        }
 
         device.cmd_begin_render_pass(cmd, &render_pass_begin_info, vk::SubpassContents::INLINE);
         device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
@@ -931,30 +1089,6 @@ impl Win32VulkanRenderer {
         device.cmd_end_render_pass(cmd);
         device.end_command_buffer(cmd)?;
 
-        // Отправка в очередь
-        let wait_sems = [self.image_available_semaphore];
-        let wait_stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
-        let sig_sems = [self.render_finished_semaphore];
-        let cmds = [cmd];
-
-        let submit_info = [vk::SubmitInfo::default()
-            .wait_semaphores(&wait_sems)
-            .wait_dst_stage_mask(&wait_stages)
-            .command_buffers(&cmds)
-            .signal_semaphores(&sig_sems)];
-
-        device.queue_submit(self.queue, &submit_info, self.in_flight_fence)?;
-
-        // Present
-        let swapchains = [self.swapchain];
-        let image_indices = [image_index];
-        let present_info = vk::PresentInfoKHR::default()
-            .wait_semaphores(&sig_sems)
-            .swapchains(&swapchains)
-            .image_indices(&image_indices);
-
-        let _ = self.swapchain_loader.queue_present(self.queue, &present_info);
-
         Ok(())
     }
 }
@@ -985,6 +1119,7 @@ impl Drop for Win32VulkanRenderer {
             self.device.destroy_descriptor_set_layout(self.descriptor_set_layout, None);
 
             for &fb in &self.framebuffers { self.device.destroy_framebuffer(fb, None); }
+            self.device.destroy_render_pass(self.overlay_render_pass, None);
             self.device.destroy_render_pass(self.render_pass, None);
             for &iv in &self.swapchain_image_views { self.device.destroy_image_view(iv, None); }
             self.swapchain_loader.destroy_swapchain(self.swapchain, None);
