@@ -763,4 +763,101 @@ mod tests {
         mesh.add_rect_filled(&DrawRect::new(60.0, 60.0, 40.0, 40.0), &Color::YELLOW);
         assert_eq!(mesh.draw_calls.len(), 2);
     }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_vulkan_init_and_render_frame() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        let assets = AssetManager::new();
+        let hinstance = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(windows::core::PCWSTR::null()).unwrap() };
+        let class_name = windows::core::w!("VkTestClass");
+        unsafe extern "system" fn dummy_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, w, l) }
+        }
+        let wnd_class = windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW {
+            cbSize: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(dummy_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::RegisterClassExW(&wnd_class); }
+        let hwnd = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::CreateWindowExW(
+                Default::default(),
+                class_name,
+                windows::core::w!("VkTest"),
+                windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW,
+                0, 0, 400, 300,
+                None, None, Some(windows::Win32::Foundation::HINSTANCE(hinstance.0)), None,
+            ).unwrap()
+        };
+
+        match unsafe { Win32VulkanRenderer::new_for_hwnd(hwnd, 400, 300, &assets) } {
+            Ok(mut renderer) => {
+                println!("Win32VulkanRenderer initialized successfully!");
+                let mut dl = DrawList::new();
+                dl.add_rect(DrawRect::new(10.0, 10.0, 100.0, 50.0), 0.0, Some(Color::RED), None, 0.0);
+                dl.add_text("Hello Vulkan", DrawRect::new(15.0, 15.0, 90.0, 30.0), None, 14.0, Color::WHITE, None, false, false);
+                renderer.compile_draw_list_to_mesh(&dl);
+                let res = unsafe { renderer.render(400.0, 300.0, Some(Color::BLACK)) };
+                match res {
+                    Ok(_) => println!("Vulkan frame rendered successfully!"),
+                    Err(e) => panic!("Vulkan render error: {:?}", e),
+                }
+            }
+            Err(e) => {
+                println!("Vulkan not supported on this system or driver: {:?}", e);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_dx12_pipeline_init() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+
+        let mut device_opt: Option<ID3D12Device> = None;
+        let res = unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device_opt) };
+        if res.is_err() {
+            println!("D3D12 not supported on this adapter/driver, skipping");
+            return;
+        }
+        let _device = device_opt.unwrap();
+        println!("D3D12 device created successfully!");
+
+        // Test root signature and PSO creation
+        let assets = AssetManager::new();
+        // Create invisible test window
+        let hinstance = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(windows::core::PCWSTR::null()).unwrap() };
+        let class_name = windows::core::w!("Dx12TestClass");
+        unsafe extern "system" fn dummy_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, w, l) }
+        }
+        let wnd_class = windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW {
+            cbSize: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(dummy_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::RegisterClassExW(&wnd_class); }
+        let hwnd = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::CreateWindowExW(
+                Default::default(),
+                class_name,
+                windows::core::w!("Dx12Test"),
+                windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW,
+                0, 0, 100, 100,
+                None, None, Some(windows::Win32::Foundation::HINSTANCE(hinstance.0)), None,
+            ).unwrap()
+        };
+
+        match unsafe { Win32Dx12Renderer::new_for_hwnd(hwnd, 100, 100, &assets) } {
+            Ok(_) => println!("Win32Dx12Renderer initialized successfully!"),
+            Err(e) => panic!("Win32Dx12Renderer error: {:?}", e),
+        }
+    }
 }

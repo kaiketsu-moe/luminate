@@ -1,5 +1,9 @@
+#[path = "../common/demo_window.rs"]
+mod demo_window;
+use demo_window::FpsMeterWidget;
+
 use luminate::{
-    AssetManager, Color, GuiContext, Win32Dx12Renderer,
+    AssetManager, Color, CustomElementRegistry, GuiContext, Win32Dx12Renderer,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -11,8 +15,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW,
     PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE, SW_SHOW, WM_DESTROY, WM_SIZE,
-    WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE, SW_SHOW, WM_DESTROY, WM_LBUTTONUP,
+    WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 struct SharedState {
@@ -33,7 +37,28 @@ unsafe extern "system" fn wnd_proc(
     if !state_ptr.is_null() {
         let shared = unsafe { &*state_ptr };
 
-        if let Some(res) = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam) {
+        if msg == WM_LBUTTONUP {
+            let res = {
+                let mut gui_lock = shared.gui.lock();
+                gui_lock.handle_win32_message(hwnd, msg, wparam, lparam)
+            };
+            unsafe {
+                if windows::Win32::UI::Input::KeyboardAndMouse::GetCapture() == hwnd {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                }
+            }
+            if let Some(r) = res {
+                return r;
+            }
+        } else if msg == windows::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED {
+            if let Some(mut gui_lock) = shared.gui.try_lock() {
+                let res = gui_lock.handle_win32_message(hwnd, msg, wparam, lparam);
+                if let Some(r) = res {
+                    return r;
+                }
+            }
+            return LRESULT(0);
+        } else if let Some(res) = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam) {
             return res;
         }
 
@@ -62,10 +87,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     luminate::platform::enable_dpi_awareness();
 
-    println!("=== Luminate DirectX 12 + Lua Scripting Demo ===");
+    println!("=== Luminate DirectX 12 - Luminate Demo Window (Lua Scripting) ===");
 
-    let width = 860u32;
-    let height = 640u32;
+    let width = 1000u32;
+    let height = 720u32;
 
     let hinstance = unsafe { GetModuleHandleW(PCWSTR::null()) }?;
     let class_name = w!("LuminateDx12LuaDemoClass");
@@ -83,7 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = RegisterClassExW(&wnd_class);
     }
 
-    let title = w!("Luminate - DirectX 12 with Declarative Lua UI");
+    let title = w!("Luminate - DirectX 12 Demo Window (Declarative Lua UI)");
     let hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
@@ -102,58 +127,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let assets = AssetManager::new();
-    let gui = GuiContext::new(assets.clone())?;
+    assets.add_search_dir(".");
+    assets.add_search_dir("scripts");
 
-    let script = r#"
-        state = {
-            clicks = 0,
-            quality = 90.0,
-            dx12_tier = true
-        }
+    let custom_registry = CustomElementRegistry::new();
+    custom_registry.register_widget("fps_meter", FpsMeterWidget);
 
-        function render(props)
-            return ui.Window {
-                id = "dx12_lua_window",
-                title = "DirectX 12 Low-Overhead Lua UI",
-                style = {
-                    width = 460,
-                    height = 360,
-                    padding = 16,
-                    gap = 12
-                },
-                children = {
-                    ui.Text { text = "Прямой рендеринг через Direct3D 12 CommandList!" },
-                    ui.Text { text = "Счетчик нажатий: " .. tostring(state.clicks) },
-                    ui.Button { label = "Кликнуть кнопку", on_click = "dx12_click" },
-                    ui.Slider {
-                        label = "Качество сглаживания MSAA",
-                        min = 1.0,
-                        max = 100.0,
-                        value = state.quality,
-                        on_change = "dx12_quality"
-                    },
-                    ui.Checkbox {
-                        label = "Включить асинхронный Direct3D 12 Compute",
-                        checked = state.dx12_tier,
-                        on_change = "toggle_dx12"
-                    }
-                }
-            }
-        end
+    let gui = GuiContext::with_custom(assets.clone(), custom_registry)?;
 
-        function dx12_click()
-            state.clicks = state.clicks + 1
-        end
-
-        function dx12_quality(val)
-            state.quality = val
-        end
-
-        function toggle_dx12()
-            state.dx12_tier = not state.dx12_tier
-        end
-    "#;
-    gui.script_engine.load_script(script)?;
+    // Загружаем эталонный скрипт чита scripts/main.lua
+    if let Some(main_script) = assets.load_text("scripts/main.lua") {
+        gui.script_engine.load_script(&main_script)?;
+        println!("[Engine] scripts/main.lua успешно загружен!");
+    } else {
+        eprintln!("[Warning] scripts/main.lua не найден, используем запасной шаблон.");
+    }
 
     let dx12_renderer = unsafe { Win32Dx12Renderer::new_for_hwnd(hwnd, width, height, &assets)? };
 
@@ -169,8 +157,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::as_ptr(&shared) as isize);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
-
-    println!("[Engine] DirectX 12 + Lua успешно инициализирован.");
 
     let mut msg = MSG::default();
 
@@ -190,7 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             renderer.compile_draw_list_to_mesh(&gui_lock.current_draw_list);
             drop(gui_lock);
 
-            let clear_color = Color::rgba(0.08, 0.09, 0.12, 1.0);
+            let clear_color = Color::rgba(0.06, 0.07, 0.09, 1.0);
             unsafe {
                 let _ = renderer.render(shared.width as f32, shared.height as f32, Some(clear_color));
             }

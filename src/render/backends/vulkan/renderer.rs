@@ -441,6 +441,89 @@ impl Win32VulkanRenderer {
             .command_buffer_count(swapchain_images.len() as u32);
         let command_buffers = device.allocate_command_buffers(&cmd_alloc_info)?;
 
+        // Загрузка пикселей шрифтового атласа в GPU память Vulkan через Staging Buffer
+        let upload_size = (font_atlas.width * font_atlas.height * 4) as u64;
+        let buf_info = vk::BufferCreateInfo::default()
+            .size(upload_size)
+            .usage(vk::BufferUsageFlags::TRANSFER_SRC)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let upload_buffer = device.create_buffer(&buf_info, None)?;
+        let upload_reqs = device.get_buffer_memory_requirements(upload_buffer);
+        let upload_mem_type = mem_props.memory_types[..mem_props.memory_type_count as usize]
+            .iter()
+            .enumerate()
+            .position(|(idx, m)| (upload_reqs.memory_type_bits & (1 << idx)) != 0 && m.property_flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT))
+            .unwrap_or(0) as u32;
+        let upload_alloc = vk::MemoryAllocateInfo::default()
+            .allocation_size(upload_reqs.size)
+            .memory_type_index(upload_mem_type);
+        let upload_memory = device.allocate_memory(&upload_alloc, None)?;
+        device.bind_buffer_memory(upload_buffer, upload_memory, 0)?;
+
+        let ptr = device.map_memory(upload_memory, 0, upload_size, vk::MemoryMapFlags::empty())?;
+        std::ptr::copy_nonoverlapping(font_atlas.pixels.as_ptr(), ptr as *mut u8, upload_size as usize);
+        device.unmap_memory(upload_memory);
+
+        // Переводим font_image: UNDEFINED -> TRANSFER_DST -> копируем -> SHADER_READ_ONLY_OPTIMAL
+        let upload_cmd = command_buffers[0];
+        let begin_info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        device.begin_command_buffer(upload_cmd, &begin_info)?;
+
+        let copy_barrier = [vk::ImageMemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::empty())
+            .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .old_layout(vk::ImageLayout::UNDEFINED)
+            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(font_image)
+            .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1))];
+
+        device.cmd_pipeline_barrier(
+            upload_cmd,
+            vk::PipelineStageFlags::TOP_OF_PIPE,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &copy_barrier,
+        );
+
+        let copy_region = [vk::BufferImageCopy::default()
+            .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
+            .image_extent(vk::Extent3D { width: font_atlas.width, height: font_atlas.height, depth: 1 })];
+
+        device.cmd_copy_buffer_to_image(upload_cmd, upload_buffer, font_image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &copy_region);
+
+        let read_barrier = [vk::ImageMemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::SHADER_READ)
+            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(font_image)
+            .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1))];
+
+        device.cmd_pipeline_barrier(
+            upload_cmd,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::FRAGMENT_SHADER,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &read_barrier,
+        );
+
+        device.end_command_buffer(upload_cmd)?;
+
+        let submit_info = [vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&upload_cmd))];
+        device.queue_submit(queue, &submit_info, vk::Fence::null())?;
+        device.queue_wait_idle(queue)?;
+
+        device.destroy_buffer(upload_buffer, None);
+        device.free_memory(upload_memory, None);
+
         // 14. Синхронизация (Семафоры и Fence)
         let sem_info = vk::SemaphoreCreateInfo::default();
         let fence_info = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
@@ -494,6 +577,86 @@ impl Win32VulkanRenderer {
 
     pub fn set_vsync(&mut self, enabled: bool) {
         self.vsync_enabled = enabled;
+    }
+
+    pub unsafe fn resize(&mut self, width: u32, height: u32) -> Result<(), Box<dyn std::error::Error>> {
+        let w = width.max(1);
+        let h = height.max(1);
+        if self.width == w && self.height == h {
+            return Ok(());
+        }
+
+        self.device.device_wait_idle()?;
+
+        for &fb in &self.framebuffers {
+            self.device.destroy_framebuffer(fb, None);
+        }
+        self.framebuffers.clear();
+
+        for &iv in &self.swapchain_image_views {
+            self.device.destroy_image_view(iv, None);
+        }
+        self.swapchain_image_views.clear();
+
+        let surface_caps = self.surface_loader.get_physical_device_surface_capabilities(self.pdevice, self.surface)?;
+        let swap_extent = vk::Extent2D { width: w, height: h };
+
+        let mut image_count = surface_caps.min_image_count + 1;
+        if surface_caps.max_image_count > 0 && image_count > surface_caps.max_image_count {
+            image_count = surface_caps.max_image_count;
+        }
+
+        let swapchain_create_info = vk::SwapchainCreateInfoKHR::default()
+            .surface(self.surface)
+            .min_image_count(image_count)
+            .image_format(vk::Format::B8G8R8A8_UNORM)
+            .image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
+            .image_extent(swap_extent)
+            .image_array_layers(1)
+            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .pre_transform(surface_caps.current_transform)
+            .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+            .present_mode(if self.vsync_enabled { vk::PresentModeKHR::FIFO } else { vk::PresentModeKHR::IMMEDIATE })
+            .old_swapchain(self.swapchain)
+            .clipped(true);
+
+        let new_swapchain = self.swapchain_loader.create_swapchain(&swapchain_create_info, None)?;
+        self.swapchain_loader.destroy_swapchain(self.swapchain, None);
+        self.swapchain = new_swapchain;
+
+        self.swapchain_images = self.swapchain_loader.get_swapchain_images(self.swapchain)?;
+
+        for &img in &self.swapchain_images {
+            let iv_info = vk::ImageViewCreateInfo::default()
+                .image(img)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(vk::Format::B8G8R8A8_UNORM)
+                .subresource_range(
+                    vk::ImageSubresourceRange::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .level_count(1)
+                        .layer_count(1),
+                );
+            let iv = self.device.create_image_view(&iv_info, None)?;
+            self.swapchain_image_views.push(iv);
+        }
+
+        for &view in &self.swapchain_image_views {
+            let fb_attachments = [view];
+            let fb_info = vk::FramebufferCreateInfo::default()
+                .render_pass(self.render_pass)
+                .attachments(&fb_attachments)
+                .width(w)
+                .height(h)
+                .layers(1);
+            let fb = self.device.create_framebuffer(&fb_info, None)?;
+            self.framebuffers.push(fb);
+        }
+
+        self.width = w;
+        self.height = h;
+        Ok(())
     }
 
     pub fn compile_draw_list_to_mesh(&mut self, draw_list: &DrawList) {

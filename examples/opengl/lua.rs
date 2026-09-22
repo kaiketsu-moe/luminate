@@ -1,5 +1,9 @@
+#[path = "../common/demo_window.rs"]
+mod demo_window;
+use demo_window::FpsMeterWidget;
+
 use luminate::{
-    AssetManager, Color, GuiContext, Win32OpenGLRenderer,
+    AssetManager, Color, CustomElementRegistry, GuiContext, Win32OpenGLRenderer,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -11,8 +15,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW,
     PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE, SW_SHOW, WM_DESTROY, WM_SIZE,
-    WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE, SW_SHOW, WM_DESTROY, WM_LBUTTONUP,
+    WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 struct SharedState {
@@ -33,7 +37,28 @@ unsafe extern "system" fn wnd_proc(
     if !state_ptr.is_null() {
         let shared = unsafe { &*state_ptr };
 
-        if let Some(res) = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam) {
+        if msg == WM_LBUTTONUP {
+            let res = {
+                let mut gui_lock = shared.gui.lock();
+                gui_lock.handle_win32_message(hwnd, msg, wparam, lparam)
+            };
+            unsafe {
+                if windows::Win32::UI::Input::KeyboardAndMouse::GetCapture() == hwnd {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                }
+            }
+            if let Some(r) = res {
+                return r;
+            }
+        } else if msg == windows::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED {
+            if let Some(mut gui_lock) = shared.gui.try_lock() {
+                let res = gui_lock.handle_win32_message(hwnd, msg, wparam, lparam);
+                if let Some(r) = res {
+                    return r;
+                }
+            }
+            return LRESULT(0);
+        } else if let Some(res) = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam) {
             return res;
         }
 
@@ -62,10 +87,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     luminate::platform::enable_dpi_awareness();
 
-    println!("=== Luminate OpenGL 3.3 + Lua Scripting Demo ===");
+    println!("=== Luminate OpenGL 3.3 - Luminate Demo Window (Lua Scripting) ===");
 
-    let width = 860u32;
-    let height = 640u32;
+    let width = 1000u32;
+    let height = 720u32;
 
     let hinstance = unsafe { GetModuleHandleW(PCWSTR::null()) }?;
     let class_name = w!("LuminateOpenGLuaDemoClass");
@@ -83,7 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = RegisterClassExW(&wnd_class);
     }
 
-    let title = w!("Luminate - OpenGL 3.3 Core with Declarative Lua UI");
+    let title = w!("Luminate - OpenGL 3.3 Demo Window (Declarative Lua UI)");
     let hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
@@ -102,58 +127,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let assets = AssetManager::new();
-    let gui = GuiContext::new(assets.clone())?;
+    assets.add_search_dir(".");
+    assets.add_search_dir("scripts");
 
-    let script = r#"
-        state = {
-            click_count = 0,
-            zoom = 45.0,
-            gl_lighting = true
-        }
+    let custom_registry = CustomElementRegistry::new();
+    custom_registry.register_widget("fps_meter", FpsMeterWidget);
 
-        function render(props)
-            return ui.Window {
-                id = "opengl_lua_window",
-                title = "OpenGL 3.3 + Lua Runtime",
-                style = {
-                    width = 460,
-                    height = 360,
-                    padding = 16,
-                    gap = 12
-                },
-                children = {
-                    ui.Text { text = "Аппаратная отрисовка Lua интерфейса через OpenGL 3.3 Core!" },
-                    ui.Text { text = "Количество кликов: " .. tostring(state.click_count) },
-                    ui.Button { label = "Добавить клик", on_click = "on_click_btn" },
-                    ui.Slider {
-                        label = "Угол обзора (FOV)",
-                        min = 10.0,
-                        max = 120.0,
-                        value = state.zoom,
-                        on_change = "on_zoom"
-                    },
-                    ui.Checkbox {
-                        label = "Включить динамическое освещение OpenGL",
-                        checked = state.gl_lighting,
-                        on_change = "toggle_lighting"
-                    }
-                }
-            }
-        end
+    let gui = GuiContext::with_custom(assets.clone(), custom_registry)?;
 
-        function on_click_btn()
-            state.click_count = state.click_count + 1
-        end
-
-        function on_zoom(val)
-            state.zoom = val
-        end
-
-        function toggle_lighting()
-            state.gl_lighting = not state.gl_lighting
-        end
-    "#;
-    gui.script_engine.load_script(script)?;
+    // Загружаем эталонный скрипт чита scripts/main.lua
+    if let Some(main_script) = assets.load_text("scripts/main.lua") {
+        gui.script_engine.load_script(&main_script)?;
+        println!("[Engine] scripts/main.lua успешно загружен!");
+    } else {
+        eprintln!("[Warning] scripts/main.lua не найден, используем запасной шаблон.");
+    }
 
     let gl_renderer = unsafe { Win32OpenGLRenderer::new_for_hwnd(hwnd, &assets)? };
 
@@ -169,8 +157,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::as_ptr(&shared) as isize);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
-
-    println!("[Engine] OpenGL 3.3 Core + Lua успешно запущен.");
 
     let mut msg = MSG::default();
 
@@ -190,7 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             renderer.compile_draw_list_to_mesh(&gui_lock.current_draw_list);
             drop(gui_lock);
 
-            let clear_color = Color::rgba(0.08, 0.09, 0.12, 1.0);
+            let clear_color = Color::rgba(0.06, 0.07, 0.09, 1.0);
             unsafe {
                 let _ = renderer.render(shared.width as f32, shared.height as f32, Some(clear_color));
             }

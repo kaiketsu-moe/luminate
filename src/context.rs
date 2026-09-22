@@ -1080,7 +1080,8 @@ impl GuiContext {
                     }
                 },
                 UiAction::ReleaseMouse => {
-                    // ReleaseCapture вызывается оконным циклом асинхронно
+                    // ReleaseCapture нельзя вызывать здесь напрямую, так как GuiContext удерживается мьютексом.
+                    // Освобождение захвата мыши безопасно выполняется оконным циклом снаружи блокировки.
                 },
                 UiAction::Repaint => {
                     self.is_dirty = true;

@@ -202,7 +202,10 @@ impl Win32WindowApp {
 
             // 1. Диспетчеризация через GuiContext (WM_SETCURSOR, клики, мышь, репаинт)
             if msg == windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP {
-                let res = state.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam);
+                let res = {
+                    let mut gui_lock = state.gui.lock();
+                    gui_lock.handle_win32_message(hwnd, msg, wparam, lparam)
+                };
                 unsafe {
                     if windows::Win32::UI::Input::KeyboardAndMouse::GetCapture() == hwnd {
                         let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
@@ -211,6 +214,14 @@ impl Win32WindowApp {
                 if let Some(r) = res {
                     return r;
                 }
+            } else if msg == windows::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED {
+                if let Some(mut gui_lock) = state.gui.try_lock() {
+                    let res = gui_lock.handle_win32_message(hwnd, msg, wparam, lparam);
+                    if let Some(r) = res {
+                        return r;
+                    }
+                }
+                return LRESULT(0);
             } else if let Some(res) = state.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam) {
                 return res;
             }

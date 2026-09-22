@@ -1,5 +1,9 @@
+#[path = "../common/demo_window.rs"]
+mod demo_window;
+use demo_window::FpsMeterWidget;
+
 use luminate::{
-    AssetManager, Color, GuiContext, Win32VulkanRenderer,
+    AssetManager, Color, CustomElementRegistry, GuiContext, Win32VulkanRenderer,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -11,8 +15,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW,
     PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE, SW_SHOW, WM_DESTROY, WM_SIZE,
-    WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE, SW_SHOW, WM_DESTROY, WM_LBUTTONUP,
+    WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 struct SharedState {
@@ -33,7 +37,28 @@ unsafe extern "system" fn wnd_proc(
     if !state_ptr.is_null() {
         let shared = unsafe { &*state_ptr };
 
-        if let Some(res) = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam) {
+        if msg == WM_LBUTTONUP {
+            let res = {
+                let mut gui_lock = shared.gui.lock();
+                gui_lock.handle_win32_message(hwnd, msg, wparam, lparam)
+            };
+            unsafe {
+                if windows::Win32::UI::Input::KeyboardAndMouse::GetCapture() == hwnd {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                }
+            }
+            if let Some(r) = res {
+                return r;
+            }
+        } else if msg == windows::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED {
+            if let Some(mut gui_lock) = shared.gui.try_lock() {
+                let res = gui_lock.handle_win32_message(hwnd, msg, wparam, lparam);
+                if let Some(r) = res {
+                    return r;
+                }
+            }
+            return LRESULT(0);
+        } else if let Some(res) = shared.gui.lock().handle_win32_message(hwnd, msg, wparam, lparam) {
             return res;
         }
 
@@ -43,6 +68,9 @@ unsafe extern "system" fn wnd_proc(
                 let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
                 if w > 0 && h > 0 {
                     shared.gui.lock().mark_dirty();
+                    if let Some(ref mut r) = *shared.renderer.lock() {
+                        let _ = unsafe { r.resize(w, h) };
+                    }
                 }
                 return LRESULT(0);
             }
@@ -62,10 +90,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     luminate::platform::enable_dpi_awareness();
 
-    println!("=== Luminate Vulkan + Lua Scripting Demo ===");
+    println!("=== Luminate Vulkan - Luminate Demo Window (Lua Scripting) ===");
 
-    let width = 860u32;
-    let height = 640u32;
+    let width = 1000u32;
+    let height = 720u32;
 
     let hinstance = unsafe { GetModuleHandleW(PCWSTR::null()) }?;
     let class_name = w!("LuminateVulkanLuaDemoClass");
@@ -83,7 +111,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = RegisterClassExW(&wnd_class);
     }
 
-    let title = w!("Luminate - Vulkan Graphics with Declarative Lua UI");
+    let title = w!("Luminate - Vulkan Demo Window (Declarative Lua UI)");
     let hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
@@ -102,58 +130,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let assets = AssetManager::new();
-    let gui = GuiContext::new(assets.clone())?;
+    assets.add_search_dir(".");
+    assets.add_search_dir("scripts");
 
-    let script = r#"
-        state = {
-            taps = 0,
-            density = 75.0,
-            vk_validation = true
-        }
+    let custom_registry = CustomElementRegistry::new();
+    custom_registry.register_widget("fps_meter", FpsMeterWidget);
 
-        function render(props)
-            return ui.Window {
-                id = "vulkan_lua_window",
-                title = "Vulkan Low-Level Lua Interface",
-                style = {
-                    width = 460,
-                    height = 360,
-                    padding = 16,
-                    gap = 12
-                },
-                children = {
-                    ui.Text { text = "Кроссплатформенный Vulkan конвейер через Ash!" },
-                    ui.Text { text = "Счетчик нажатий: " .. tostring(state.taps) },
-                    ui.Button { label = "Отправить вызов на GPU", on_click = "vk_tap" },
-                    ui.Slider {
-                        label = "Плотность частиц шейдера",
-                        min = 1.0,
-                        max = 100.0,
-                        value = state.density,
-                        on_change = "vk_density"
-                    },
-                    ui.Checkbox {
-                        label = "Включить Vulkan Validation Layers",
-                        checked = state.vk_validation,
-                        on_change = "toggle_vk_validation"
-                    }
-                }
-            }
-        end
+    let gui = GuiContext::with_custom(assets.clone(), custom_registry)?;
 
-        function vk_tap()
-            state.taps = state.taps + 1
-        end
-
-        function vk_density(val)
-            state.density = val
-        end
-
-        function toggle_vk_validation()
-            state.vk_validation = not state.vk_validation
-        end
-    "#;
-    gui.script_engine.load_script(script)?;
+    // Загружаем эталонный скрипт чита scripts/main.lua
+    if let Some(main_script) = assets.load_text("scripts/main.lua") {
+        gui.script_engine.load_script(&main_script)?;
+        println!("[Engine] scripts/main.lua успешно загружен!");
+    } else {
+        eprintln!("[Warning] scripts/main.lua не найден, используем запасной шаблон.");
+    }
 
     let vk_renderer = unsafe { Win32VulkanRenderer::new_for_hwnd(hwnd, width, height, &assets)? };
 
@@ -169,8 +160,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::as_ptr(&shared) as isize);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
-
-    println!("[Engine] Vulkan + Lua успешно инициализирован.");
 
     let mut msg = MSG::default();
 
@@ -190,7 +179,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             renderer.compile_draw_list_to_mesh(&gui_lock.current_draw_list);
             drop(gui_lock);
 
-            let clear_color = Color::rgba(0.08, 0.09, 0.12, 1.0);
+            let clear_color = Color::rgba(0.06, 0.07, 0.09, 1.0);
             unsafe {
                 let _ = renderer.render(shared.width as f32, shared.height as f32, Some(clear_color));
             }

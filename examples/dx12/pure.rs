@@ -1,5 +1,9 @@
+#[path = "../common/demo_window.rs"]
+mod demo_window;
+use demo_window::DemoState;
+
 use luminate::{
-    AssetManager, Color, DrawList, DrawRect, DrawVec2, Win32Dx12Renderer,
+    AssetManager, Color, DrawList, Win32Dx12Renderer,
 };
 use std::time::Instant;
 use windows::core::{w, PCWSTR};
@@ -8,12 +12,13 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW,
     PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE, SW_SHOW, WM_DESTROY, WM_SIZE,
-    WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE, SW_SHOW, WM_DESTROY, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 struct AppState {
     renderer: Option<Win32Dx12Renderer>,
+    demo: DemoState,
     running: bool,
     width: u32,
     height: u32,
@@ -30,6 +35,29 @@ unsafe extern "system" fn wnd_proc(
         let state = unsafe { &mut *state_ptr };
 
         match msg {
+            WM_LBUTTONDOWN => {
+                let x = (lparam.0 & 0xFFFF) as i16 as f32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                if state.demo.handle_mouse_down(x, y) {
+                    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd); }
+                }
+                return LRESULT(0);
+            }
+            WM_MOUSEMOVE => {
+                let x = (lparam.0 & 0xFFFF) as i16 as f32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                state.demo.handle_mouse_move(x, y);
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP => {
+                state.demo.handle_mouse_up();
+                unsafe {
+                    if windows::Win32::UI::Input::KeyboardAndMouse::GetCapture() == hwnd {
+                        let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                    }
+                }
+                return LRESULT(0);
+            }
             WM_SIZE => {
                 let w = (lparam.0 & 0xFFFF) as u32;
                 let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
@@ -55,10 +83,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     luminate::platform::enable_dpi_awareness();
 
-    println!("=== Luminate Pure DirectX 12 GPU Demo (No Lua) ===");
+    println!("=== Luminate Pure DirectX 12 - Luminate Demo Window ===");
 
-    let width = 960u32;
-    let height = 720u32;
+    let width = 1100u32;
+    let height = 760u32;
 
     let hinstance = unsafe { GetModuleHandleW(PCWSTR::null()) }?;
     let class_name = w!("LuminateDx12PureDemoClass");
@@ -76,7 +104,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = RegisterClassExW(&wnd_class);
     }
 
-    let title = w!("Luminate - Pure DirectX 12 Low-Level GPU Pipeline");
+    let title = w!("Luminate - DirectX 12 Demo Window (Pure Rust Cheat Menu)");
     let hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
@@ -99,6 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut state = Box::new(AppState {
         renderer: Some(dx12_renderer),
+        demo: DemoState::new(),
         running: true,
         width,
         height,
@@ -133,121 +162,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             last_fps_time = Instant::now();
         }
 
-        dl.clear();
-
-        // 1. Окно интерфейса меню
-        let menu_rect = DrawRect::new(20.0, 20.0, 320.0, 480.0);
-        dl.add_rect(
-            menu_rect,
-            8.0,
-            Some(Color::rgba(0.10, 0.11, 0.13, 0.95)),
-            Some(Color::rgba(0.24, 0.25, 0.30, 1.0)),
-            1.5,
+        state.demo.build_draw_list(
+            &mut dl,
+            state.width as f32,
+            state.height as f32,
+            elapsed,
+            current_fps,
+            "DirectX 12 (GPU)",
         );
-
-        dl.add_rect(
-            DrawRect::new(20.0, 20.0, 320.0, 36.0),
-            8.0,
-            Some(Color::rgba(0.14, 0.15, 0.18, 1.0)),
-            None,
-            0.0,
-        );
-        dl.add_text(
-            "DirectX 12 Core Renderer",
-            DrawRect::new(32.0, 28.0, 300.0, 20.0),
-            None,
-            13.0,
-            Color::WHITE,
-            None,
-            false,
-            true,
-        );
-
-        let fps_text = format!("DirectX 12 | VSync: ON | FPS: {:.1}", current_fps);
-        dl.add_text(
-            &fps_text,
-            DrawRect::new(32.0, 70.0, 300.0, 20.0),
-            None,
-            12.5,
-            Color::rgba(1.0, 0.5, 0.2, 1.0),
-            None,
-            false,
-            false,
-        );
-
-        // Информационная карточка
-        dl.add_rect(
-            DrawRect::new(32.0, 100.0, 296.0, 90.0),
-            6.0,
-            Some(Color::rgba(0.13, 0.14, 0.17, 1.0)),
-            Some(Color::rgba(0.20, 0.22, 0.26, 1.0)),
-            1.0,
-        );
-        dl.add_text(
-            "Direct3D 12 Explicit Pipeline:",
-            DrawRect::new(42.0, 108.0, 280.0, 16.0),
-            None,
-            11.5,
-            Color::rgba(0.7, 0.7, 0.75, 1.0),
-            None,
-            false,
-            true,
-        );
-        dl.add_text(
-            "Root Signature + PSO.\nСинхронизация через GPU Fence.\nМинимальный CPU оверхед с прямой записью в CommandList.",
-            DrawRect::new(42.0, 128.0, 280.0, 56.0),
-            None,
-            11.0,
-            Color::rgba(0.85, 0.85, 0.88, 1.0),
-            None,
-            false,
-            false,
-        );
-
-        // 2. Высоконагруженный стресс-тест линий
-        let center_x = state.width as f32 * 0.65;
-        let center_y = state.height as f32 * 0.5;
-
-        let num_lines = 1000;
-        for i in 0..num_lines {
-            let angle = (i as f32 / num_lines as f32) * std::f32::consts::TAU + elapsed * 0.5;
-            let len = 120.0 + (angle * 4.0 + elapsed * 2.0).sin() * 80.0;
-
-            let p1 = DrawVec2::new(center_x, center_y);
-            let p2 = DrawVec2::new(center_x + angle.cos() * len, center_y + angle.sin() * len);
-
-            let hue = (i as f32 / num_lines as f32) * 360.0;
-            let col = Color::from_hsv(hue, 0.85, 0.95);
-            dl.add_line(p1, p2, col, 1.2);
-        }
-
-        // 3. Боксы
-        for b in 0..8 {
-            let offset_x = center_x - 220.0 + (b as f32 % 4.0) * 110.0;
-            let offset_y = 120.0 + (b as f32 / 4.0).floor() * 240.0;
-            let box_rect = DrawRect::new(offset_x, offset_y, 60.0, 140.0);
-
-            dl.add_rect(box_rect, 0.0, None, Some(Color::rgba(1.0, 0.5, 0.2, 1.0)), 1.5);
-            dl.add_rect(
-                DrawRect::new(offset_x - 6.0, offset_y, 3.0, 140.0),
-                0.0,
-                Some(Color::rgba(0.2, 0.9, 0.3, 1.0)),
-                None,
-                0.0,
-            );
-
-            let name = format!("D3D12_{}", b + 1);
-            dl.add_text(
-                &name,
-                DrawRect::new(offset_x, offset_y - 18.0, 60.0, 16.0),
-                None,
-                11.0,
-                Color::WHITE,
-                None,
-                true,
-                true,
-            );
-        }
 
         if let Some(ref mut renderer) = state.renderer {
             renderer.compile_draw_list_to_mesh(&dl);

@@ -274,7 +274,11 @@ impl Win32Dx12Renderer {
             },
             PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
             NumRenderTargets: 1,
-            RTVFormats: [DXGI_FORMAT_R8G8B8A8_UNORM; 8],
+            RTVFormats: {
+                let mut f = [windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN; 8];
+                f[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+                f
+            },
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             ..Default::default()
         };

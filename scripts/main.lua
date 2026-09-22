@@ -162,12 +162,12 @@ function render(props)
                                     ui.Text {
                                         id = "app_title",
                                         class = "title",
-                                        text = "Example Cheat GUI"
+                                        text = "Luminate Demo Window"
                                     },
                                     ui.Text {
                                         id = "app_sub",
                                         class = "subtitle",
-                                        text = "v2.5.0 • GRAPHITE & CORAL"
+                                        text = "v0.1.0 • GRAPHITE & CORAL"
                                     }
                                 }
                             }
