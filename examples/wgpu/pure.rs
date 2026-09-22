@@ -3,21 +3,21 @@ mod demo_window;
 use demo_window::DemoState;
 
 use luminate::{
-    AssetManager, Color, DrawList, Win32OpenGLRenderer,
+    AssetManager, Color, DrawList, WgpuRenderer,
 };
 use std::time::Instant;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, PeekMessageW,
     PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE, SW_SHOW, WM_DESTROY, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 struct AppState {
-    renderer: Option<Win32OpenGLRenderer>,
+    renderer: Option<WgpuRenderer>,
     demo: DemoState,
     running: bool,
     width: u32,
@@ -64,6 +64,9 @@ unsafe extern "system" fn wnd_proc(
                 if w > 0 && h > 0 {
                     state.width = w;
                     state.height = h;
+                    if let Some(ref mut r) = state.renderer {
+                        r.resize(w, h);
+                    }
                 }
                 return LRESULT(0);
             }
@@ -83,13 +86,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     luminate::platform::enable_dpi_awareness();
 
-    println!("=== Luminate Pure OpenGL 3.3 - Luminate Demo Window ===");
+    println!("=== Luminate Pure WGPU - Luminate Demo Window ===");
 
-    let width = 1100u32;
-    let height = 760u32;
+    let win_w = 1100i32;
+    let win_h = 760i32;
 
     let hinstance = unsafe { GetModuleHandleW(PCWSTR::null()) }?;
-    let class_name = w!("LuminateOpenGLPureDemoClass");
+    let class_name = w!("LuminateWgpuPureDemoClass");
 
     let wnd_class = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -104,7 +107,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = RegisterClassExW(&wnd_class);
     }
 
-    let title = w!("Luminate - OpenGL 3.3 Demo Window (Pure Rust Cheat Menu)");
+    let title = w!("Luminate - WGPU Modern Pipeline (Pure Rust Cheat Menu)");
     let hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
@@ -113,8 +116,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            width as i32,
-            height as i32,
+            win_w,
+            win_h,
             None,
             None,
             Some(HINSTANCE(hinstance.0)),
@@ -122,15 +125,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?
     };
 
+    let mut client_rect = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut client_rect);
+    }
+    let client_w = (client_rect.right - client_rect.left).max(1) as u32;
+    let client_h = (client_rect.bottom - client_rect.top).max(1) as u32;
+
     let assets = AssetManager::new();
-    let gl_renderer = unsafe { Win32OpenGLRenderer::new_for_hwnd(hwnd, &assets)? };
+    let wgpu_renderer = unsafe { WgpuRenderer::new_for_hwnd(hwnd, client_w, client_h, &assets)? };
 
     let mut state = Box::new(AppState {
-        renderer: Some(gl_renderer),
+        renderer: Some(wgpu_renderer),
         demo: DemoState::new(),
         running: true,
-        width,
-        height,
+        width: client_w,
+        height: client_h,
     });
 
     unsafe {
@@ -168,15 +178,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             state.height as f32,
             elapsed,
             current_fps,
-            "OpenGL 3.3 Core (GPU)",
+            "WGPU (WebGPU/Vulkan/D3D12)",
         );
 
         if let Some(ref mut renderer) = state.renderer {
             renderer.compile_draw_list_to_mesh(&dl);
             let clear_color = Color::rgba(0.06, 0.07, 0.09, 1.0);
-            unsafe {
-                let _ = renderer.render(state.width as f32, state.height as f32, Some(clear_color));
-            }
+            let _ = renderer.render(state.width as f32, state.height as f32, Some(clear_color));
         }
     }
 

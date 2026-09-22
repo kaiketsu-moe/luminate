@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
+#[allow(dead_code)]
 struct SharedState {
     gui: Mutex<GuiContext>,
     renderer: Mutex<Option<Win32VulkanRenderer>>,
@@ -146,14 +147,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("[Warning] scripts/main.lua не найден, используем запасной шаблон.");
     }
 
-    let vk_renderer = unsafe { Win32VulkanRenderer::new_for_hwnd(hwnd, width, height, &assets)? };
+    let mut client_rect = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client_rect);
+    }
+    let client_w = (client_rect.right - client_rect.left).max(1) as u32;
+    let client_h = (client_rect.bottom - client_rect.top).max(1) as u32;
+
+    let vk_renderer = unsafe { Win32VulkanRenderer::new_for_hwnd(hwnd, client_w, client_h, &assets)? };
 
     let shared = Arc::new(SharedState {
         gui: Mutex::new(gui),
         renderer: Mutex::new(Some(vk_renderer)),
         running: AtomicBool::new(true),
-        width,
-        height,
+        width: client_w,
+        height: client_h,
     });
 
     unsafe {
@@ -171,8 +179,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
+        let mut client_rect = windows::Win32::Foundation::RECT::default();
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client_rect);
+        }
+        let cur_w = (client_rect.right - client_rect.left).max(1) as f32;
+        let cur_h = (client_rect.bottom - client_rect.top).max(1) as f32;
+
         let mut gui_lock = shared.gui.lock();
-        let _updated = gui_lock.update(&json!({}), shared.width as f32, shared.height as f32);
+        let _updated = gui_lock.update(&json!({}), cur_w, cur_h);
 
         let mut rend_lock = shared.renderer.lock();
         if let Some(ref mut renderer) = *rend_lock {
@@ -181,7 +196,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             let clear_color = Color::rgba(0.06, 0.07, 0.09, 1.0);
             unsafe {
-                let _ = renderer.render(shared.width as f32, shared.height as f32, Some(clear_color));
+                let _ = renderer.render(cur_w, cur_h, Some(clear_color));
             }
         } else {
             drop(gui_lock);

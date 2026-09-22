@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_RENDER_TARGET_BLEND_DESC, D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
     D3D12_RESOURCE_BARRIER_FLAG_NONE, D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
     D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_GENERIC_READ,
+    D3D12_RESOURCE_STATE_GENERIC_READ,
     D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_ROOT_DESCRIPTOR_TABLE,
     D3D12_ROOT_PARAMETER, D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
     D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, D3D12_ROOT_SIGNATURE_DESC,
@@ -304,7 +304,10 @@ impl Win32Dx12Renderer {
                     .unwrap_or_default()
             });
 
-        let font_atlas = GpuFontAtlasData::new(&font_bytes, 24.0)?;
+        let mut font_atlas = GpuFontAtlasData::new(&font_bytes, 24.0)?;
+        if let Some(logo_bytes) = assets.load("assets/logo.png").or_else(|| assets.load("logo.png")) {
+            font_atlas.pack_image("assets/logo.png", &logo_bytes);
+        }
 
         let tex_desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -329,11 +332,105 @@ impl Win32Dx12Renderer {
             &default_heap_props,
             windows::Win32::Graphics::Direct3D12::D3D12_HEAP_FLAG_NONE,
             &tex_desc,
-            D3D12_RESOURCE_STATE_COMMON,
+            windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COPY_DEST,
             None,
             &mut font_texture_opt,
         )?;
         let font_texture: ID3D12Resource = font_texture_opt.unwrap();
+
+        // Создаем Upload-буфер и копируем пиксели в font_texture
+        let upload_size = (font_atlas.width * font_atlas.height * 4) as u64;
+        let upload_desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Alignment: 0,
+            Width: upload_size,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_NONE,
+        };
+
+        let upload_heap_props = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_UPLOAD,
+            ..Default::default()
+        };
+
+        let mut font_upload_opt = None;
+        device.CreateCommittedResource(
+            &upload_heap_props,
+            windows::Win32::Graphics::Direct3D12::D3D12_HEAP_FLAG_NONE,
+            &upload_desc,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+            None,
+            &mut font_upload_opt,
+        )?;
+        let font_texture_upload: ID3D12Resource = font_upload_opt.unwrap();
+
+        let mut mapped_ptr = std::ptr::null_mut();
+        font_texture_upload.Map(0, None, Some(&mut mapped_ptr))?;
+        std::ptr::copy_nonoverlapping(font_atlas.pixels.as_ptr(), mapped_ptr as *mut u8, upload_size as usize);
+        font_texture_upload.Unmap(0, None);
+
+        // Копируем через CommandList
+        let cmd_alloc = device_ctx.command_allocators[0].as_ref().unwrap();
+        let cmd_list = device_ctx.command_list.as_ref().unwrap();
+        cmd_alloc.Reset()?;
+        cmd_list.Reset(cmd_alloc, None)?;
+
+        let dst_loc = windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION {
+            pResource: std::mem::ManuallyDrop::new(Some(font_texture.clone())),
+            Type: windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: 0,
+            },
+        };
+
+        let src_loc = windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION {
+            pResource: std::mem::ManuallyDrop::new(Some(font_texture_upload.clone())),
+            Type: windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: 0,
+                    Footprint: windows::Win32::Graphics::Direct3D12::D3D12_SUBRESOURCE_FOOTPRINT {
+                        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                        Width: font_atlas.width,
+                        Height: font_atlas.height,
+                        Depth: 1,
+                        RowPitch: font_atlas.width * 4,
+                    },
+                },
+            },
+        };
+
+        cmd_list.CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, None);
+
+        // Переводим font_texture: COPY_DEST -> PIXEL_SHADER_RESOURCE
+        let barrier = D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+            Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER_0 {
+                Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                    pResource: std::mem::ManuallyDrop::new(Some(font_texture.clone())),
+                    Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                    StateBefore: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COPY_DEST,
+                    StateAfter: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                }),
+            },
+        };
+        cmd_list.ResourceBarrier(&[barrier]);
+        cmd_list.Close()?;
+
+        device_ctx.command_queue.ExecuteCommandLists(&[Some(cmd_list.cast()?)]);
+
+        // 6. Fence для синхронизации GPU кадров
+        let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+        let fence_event = CreateEventW(None, false, false, None)?;
+        device_ctx.command_queue.Signal(&fence, 1)?;
+        fence.SetEventOnCompletion(1, fence_event)?;
+        WaitForSingleObject(fence_event, windows::Win32::System::Threading::INFINITE);
 
         // SRV в кучу дескрипторов
         device.CreateShaderResourceView(
@@ -341,10 +438,6 @@ impl Win32Dx12Renderer {
             None,
             srv_heap.GetCPUDescriptorHandleForHeapStart(),
         );
-
-        // 6. Fence для синхронизации GPU кадров
-        let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
-        let fence_event = CreateEventW(None, false, false, None)?;
 
         Ok(Self {
             device_ctx,
@@ -435,6 +528,11 @@ impl Win32Dx12Renderer {
                             cur_x += self.font_atlas.font_size * 0.5 * scale;
                         }
                     }
+                }
+                DrawCmd::Image { src, rect, tint, .. } => {
+                    let uv = self.font_atlas.get_image_uv(src).unwrap_or([0.0, 0.0, 0.0, 0.0]);
+                    let color = tint.clone().unwrap_or(Color::WHITE);
+                    self.mesh.add_rect_textured(rect, uv, &color, 1);
                 }
                 _ => {}
             }

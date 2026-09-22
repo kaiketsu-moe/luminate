@@ -245,7 +245,7 @@ fn hit_test_node(
                 _ => {}
             }
 
-            if node.resizable {
+            if node.is_resizable() {
                 if let Some(edge) = detect_resize_edge(layout, mx, my) {
                     return Some(HitAction::ResizeStart {
                         node_id: node.id.clone(),
@@ -258,7 +258,7 @@ fn hit_test_node(
                 }
             }
 
-            if node.draggable {
+            if node.is_draggable() {
                 return Some(HitAction::DraggableWindow);
             }
         }
@@ -381,13 +381,13 @@ pub fn hit_test_cursor(
                 _ => {}
             }
 
-            if node.resizable {
+            if node.is_resizable() {
                 if let Some(edge) = detect_resize_edge(layout, mx, my) {
                     return Some(edge.to_pointer_shape());
                 }
             }
 
-            if node.draggable {
+            if node.is_draggable() {
                 return Some(PointerShape::SizeAll);
             }
         }

@@ -367,7 +367,10 @@ impl Win32VulkanRenderer {
                     .unwrap_or_default()
             });
 
-        let font_atlas = GpuFontAtlasData::new(&font_bytes, 24.0)?;
+        let mut font_atlas = GpuFontAtlasData::new(&font_bytes, 24.0)?;
+        if let Some(logo_bytes) = assets.load("assets/logo.png").or_else(|| assets.load("logo.png")) {
+            font_atlas.pack_image("assets/logo.png", &logo_bytes);
+        }
 
         let font_img_info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
@@ -723,6 +726,11 @@ impl Win32VulkanRenderer {
                             cur_x += self.font_atlas.font_size * 0.5 * scale;
                         }
                     }
+                }
+                DrawCmd::Image { src, rect, tint, .. } => {
+                    let uv = self.font_atlas.get_image_uv(src).unwrap_or([0.0, 0.0, 0.0, 0.0]);
+                    let color = tint.clone().unwrap_or(Color::WHITE);
+                    self.mesh.add_rect_textured(rect, uv, &color, 1);
                 }
                 _ => {}
             }

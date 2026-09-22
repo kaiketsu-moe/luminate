@@ -25,17 +25,18 @@ pub use layout::LayoutEngine;
 pub use platform::{GdiBackbuffer, Win32WindowApp};
 pub use render::{
     DrawCmd, DrawList, DrawRect, DrawVec2, FontCache, GlyphInfo, GpuDrawCall, GpuFontAtlasData,
-    GpuMesh, GpuVertex, Win32GdiRenderer,
+    GpuMesh, GpuVertex, WgpuRenderer, Win32GdiRenderer,
 };
 #[cfg(windows)]
 pub use render::{
     Dx11DeviceContext, Dx12DeviceContext, DxDrawCall, DxMesh, DxVertex, Win32Dx11Renderer,
-    Win32Dx12Renderer, Win32OpenGLRenderer, Win32VulkanRenderer,
+    Win32Dx12Renderer, Win32VulkanRenderer,
 };
 pub use script::ScriptEngine;
 pub use tree::{
     BaseWidget, ButtonBase, CardBase, CustomRenderHandler, ElementKind, FlexDirection, NodeStyle,
     PopupConfig, SliderBase, TextBase, TextStroke, ToggleBase, TreeNodeItem, UiNode, Widget,
+    WindowFlags,
 };
 
 #[cfg(test)]
@@ -859,5 +860,93 @@ mod tests {
             Ok(_) => println!("Win32Dx12Renderer initialized successfully!"),
             Err(e) => panic!("Win32Dx12Renderer error: {:?}", e),
         }
+    }
+
+    #[test]
+    fn test_lua_window_flags_and_resizing() {
+        let assets = AssetManager::new();
+        let mut gui = GuiContext::new(assets).expect("Failed to create GuiContext");
+
+        // 1. Окно с флагом NoResize
+        let script_no_resize = r#"
+            function render()
+                return ui.Window {
+                    id = "fixed_window",
+                    flags = ui.WindowFlags.NoResize,
+                    x = 10,
+                    y = 10,
+                    children = {
+                        ui.Text { text = "Fixed size window" }
+                    }
+                }
+            end
+        "#;
+        gui.script_engine.load_script(script_no_resize).expect("Load script failed");
+        gui.update(&json!({}), 800.0, 600.0);
+
+        let tree = gui.current_tree.as_ref().unwrap();
+        assert!(!tree.is_resizable(), "Window with NoResize flag must not be resizable");
+        assert!(tree.is_draggable(), "Window without NoMove flag must remain draggable");
+
+        // Проверяем, что курсор на границе не становится стрелкой ресайза
+        let cursor_at_edge = gui.input.resolve_cursor(tree, &gui.layouts, 11.0, 11.0);
+        assert_ne!(cursor_at_edge, PointerShape::SizeNWSE, "NoResize window must not show resize cursor");
+
+        // 2. Окно с флагом NoMove
+        let script_no_move = r#"
+            function render()
+                return ui.Window {
+                    id = "immobile_window",
+                    flags = ui.WindowFlags.NoMove,
+                    resizable = true,
+                    x = 20,
+                    y = 20,
+                    children = {
+                        ui.Text { text = "Immobile window" }
+                    }
+                }
+            end
+        "#;
+        gui.script_engine.load_script(script_no_move).expect("Load script failed");
+        gui.update(&json!({}), 800.0, 600.0);
+
+        let tree2 = gui.current_tree.as_ref().unwrap();
+        assert!(tree2.is_resizable(), "Window with resizable=true must be resizable");
+        assert!(!tree2.is_draggable(), "Window with NoMove flag must not be draggable");
+
+        // 3. Окно с разрешенным ресайзингом
+        let script_resizable = r#"
+            function render()
+                return ui.Window {
+                    id = "scalable_window",
+                    resizable = true,
+                    on_resize = "on_window_resized",
+                    x = 50,
+                    y = 50,
+                    children = {
+                        ui.Text { text = "Scalable window" }
+                    }
+                }
+            end
+        "#;
+        gui.script_engine.load_script(script_resizable).expect("Load script failed");
+        gui.update(&json!({}), 800.0, 600.0);
+
+        let tree3 = gui.current_tree.as_ref().unwrap();
+        assert!(tree3.is_resizable(), "Resizable window must return true for is_resizable");
+
+        // Проверяем, что клик по правому нижнему краю инициирует ResizeStart и CaptureMouse
+        let layout = gui.layouts.get(&tree3.id).unwrap();
+        let hit = gui.input.handle_mouse_down(layout.x + layout.width - 2.0, layout.y + layout.height - 2.0, tree3, &gui.layouts);
+        assert!(gui.input.drag.is_dragging(), "Click on corner of resizable window must activate drag state");
+        assert!(hit.iter().any(|a| matches!(a, UiAction::CaptureMouse)), "Resize start must request CaptureMouse");
+
+        // Движение мыши во время активного ресайза инициирует событие и Repaint
+        let move_actions = gui.input.handle_mouse_move(layout.x + layout.width + 10.0, layout.y + layout.height + 10.0, &gui.layouts);
+        let has_resize_event = move_actions.iter().any(|a| matches!(a, UiAction::TriggerEvent { event, .. } if event == "on_window_resized"));
+        assert!(has_resize_event, "Mouse move during resize drag must emit on_resize event");
+
+        let has_repaint = move_actions.iter().any(|a| matches!(a, UiAction::Repaint));
+        assert!(has_repaint, "Resize move action must trigger Repaint");
     }
 }

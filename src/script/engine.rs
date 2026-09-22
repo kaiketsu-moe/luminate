@@ -278,6 +278,7 @@ impl ScriptEngine {
     }
 
     pub fn load_script(&self, script: &str) -> Result<()> {
+        self.mark_dirty();
         let mut inner = self.inner.write();
         inner.lua.load(script).exec()?;
         inner.last_script = Some(script.to_string());

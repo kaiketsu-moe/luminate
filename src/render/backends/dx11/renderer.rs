@@ -181,8 +181,7 @@ impl Win32Dx11Renderer {
         let mut sampler: Option<ID3D11SamplerState> = None;
         device.CreateSamplerState(&sampler_desc, Some(&mut sampler))?;
 
-        // 7. Инициализация шрифтового атласа через fontdue
-        let mut font_atlas = DxFontAtlas::new();
+        // 7. Инициализация шрифтового атласа и упаковка изображений
         let font_bytes = assets
             .load("assets/fonts/Inter-Regular.ttf")
             .or_else(|| assets.load("fonts/Inter-Regular.ttf"))
@@ -193,9 +192,12 @@ impl Win32Dx11Renderer {
                     .unwrap_or_default()
             });
 
-        if !font_bytes.is_empty() {
-            font_atlas.init_from_bytes(device, &font_bytes, 24.0)?;
+        let mut atlas_data = crate::render::gpu::GpuFontAtlasData::new(&font_bytes, 24.0)?;
+        if let Some(logo_bytes) = assets.load("assets/logo.png").or_else(|| assets.load("logo.png")) {
+            atlas_data.pack_image("assets/logo.png", &logo_bytes);
         }
+
+        let font_atlas = DxFontAtlas::new(atlas_data, device)?;
 
         Ok(Self {
             device_ctx,
@@ -286,7 +288,7 @@ impl Win32Dx11Renderer {
                     center,
                     ..
                 } => {
-                    let scale = *font_size / self.font_atlas.font_size;
+                    let scale = *font_size / self.font_atlas.font_size();
                     let (measured_w, measured_h) = self.font_atlas.measure_text(text, *font_size);
 
                     let start_x = if *center {
@@ -310,11 +312,15 @@ impl Win32Dx11Renderer {
                             }
                             cur_x += glyph.advance_width * scale;
                         } else {
-                            cur_x += self.font_atlas.font_size * 0.5 * scale;
+                            cur_x += self.font_atlas.font_size() * 0.5 * scale;
                         }
                     }
                 }
-                DrawCmd::Image { .. } => {}
+                DrawCmd::Image { src, rect, tint, .. } => {
+                    let uv = self.font_atlas.get_image_uv(src).unwrap_or([0.0, 0.0, 0.0, 0.0]);
+                    let color = tint.clone().unwrap_or(Color::WHITE);
+                    self.mesh.add_rect_textured(rect, uv, &color, 1);
+                }
                 DrawCmd::Custom { .. } => {}
             }
         }

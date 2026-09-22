@@ -24,6 +24,10 @@ notify = "8.2.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 fontdue = "0.9"
 ash = "0.38"
+wgpu = "24"
+raw-window-handle = "0.6"
+pollster = "0.4"
+bytemuck = { version = "1.25", features = ["derive"] }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62.2"
@@ -45,7 +49,6 @@ features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Direct3D_Fxc",
-    "Win32_Graphics_OpenGL",
 ]
 
 [[bin]]
@@ -69,14 +72,6 @@ name = "dx11_lua"
 path = "examples/dx11/lua.rs"
 
 [[example]]
-name = "opengl_pure"
-path = "examples/opengl/pure.rs"
-
-[[example]]
-name = "opengl_lua"
-path = "examples/opengl/lua.rs"
-
-[[example]]
 name = "dx12_pure"
 path = "examples/dx12/pure.rs"
 
@@ -91,3 +86,11 @@ path = "examples/vulkan/pure.rs"
 [[example]]
 name = "vulkan_lua"
 path = "examples/vulkan/lua.rs"
+
+[[example]]
+name = "wgpu_pure"
+path = "examples/wgpu/pure.rs"
+
+[[example]]
+name = "wgpu_lua"
+path = "examples/wgpu/lua.rs"

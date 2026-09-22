@@ -125,15 +125,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?
     };
 
+    let mut client_rect = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client_rect);
+    }
+    let client_w = (client_rect.right - client_rect.left).max(1) as u32;
+    let client_h = (client_rect.bottom - client_rect.top).max(1) as u32;
+
     let assets = AssetManager::new();
-    let dx11_renderer = unsafe { Win32Dx11Renderer::new_for_hwnd(hwnd, width, height, &assets)? };
+    let dx11_renderer = unsafe { Win32Dx11Renderer::new_for_hwnd(hwnd, client_w, client_h, &assets)? };
 
     let mut state = Box::new(AppState {
         renderer: Some(dx11_renderer),
         demo: DemoState::new(),
         running: true,
-        width,
-        height,
+        width: client_w,
+        height: client_h,
     });
 
     unsafe {

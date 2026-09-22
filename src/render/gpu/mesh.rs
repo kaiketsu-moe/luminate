@@ -4,7 +4,7 @@ use crate::render::draw_list::{DrawRect, DrawVec2};
 /// Универсальная структура вершины для 2D GPU-рендеринга (DirectX 11/12, OpenGL, Vulkan).
 /// Размер: 24 байта, выравнивание по 4 байтам.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GpuVertex {
     pub pos: [f32; 2], // 2D координаты на экране (X, Y)
     pub uv: [f32; 2],  // Текстурные координаты (U, V)

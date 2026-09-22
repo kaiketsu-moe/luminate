@@ -3,25 +3,26 @@ mod demo_window;
 use demo_window::FpsMeterWidget;
 
 use luminate::{
-    AssetManager, Color, CustomElementRegistry, GuiContext, Win32OpenGLRenderer,
+    AssetManager, Color, CustomElementRegistry, GuiContext, WgpuRenderer,
 };
 use parking_lot::Mutex;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, PeekMessageW,
     PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE, SW_SHOW, WM_DESTROY, WM_LBUTTONUP,
     WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
+#[allow(dead_code)]
 struct SharedState {
     gui: Mutex<GuiContext>,
-    renderer: Mutex<Option<Win32OpenGLRenderer>>,
+    renderer: Mutex<Option<WgpuRenderer>>,
     running: AtomicBool,
     width: u32,
     height: u32,
@@ -68,6 +69,9 @@ unsafe extern "system" fn wnd_proc(
                 let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
                 if w > 0 && h > 0 {
                     shared.gui.lock().mark_dirty();
+                    if let Some(ref mut r) = *shared.renderer.lock() {
+                        r.resize(w, h);
+                    }
                 }
                 return LRESULT(0);
             }
@@ -87,13 +91,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     luminate::platform::enable_dpi_awareness();
 
-    println!("=== Luminate OpenGL 3.3 - Luminate Demo Window (Lua Scripting) ===");
+    println!("=== Luminate WGPU - Luminate Demo Window (Lua Scripting) ===");
 
-    let width = 1000u32;
-    let height = 720u32;
+    let win_w = 1000i32;
+    let win_h = 720i32;
 
     let hinstance = unsafe { GetModuleHandleW(PCWSTR::null()) }?;
-    let class_name = w!("LuminateOpenGLuaDemoClass");
+    let class_name = w!("LuminateWgpuLuaDemoClass");
 
     let wnd_class = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -108,7 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = RegisterClassExW(&wnd_class);
     }
 
-    let title = w!("Luminate - OpenGL 3.3 Demo Window (Declarative Lua UI)");
+    let title = w!("Luminate - WGPU Modern Pipeline (Declarative Lua UI)");
     let hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
@@ -117,14 +121,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            width as i32,
-            height as i32,
+            win_w,
+            win_h,
             None,
             None,
             Some(HINSTANCE(hinstance.0)),
             None,
         )?
     };
+
+    let mut client_rect = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut client_rect);
+    }
+    let client_w = (client_rect.right - client_rect.left).max(1) as u32;
+    let client_h = (client_rect.bottom - client_rect.top).max(1) as u32;
 
     let assets = AssetManager::new();
     assets.add_search_dir(".");
@@ -143,14 +154,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("[Warning] scripts/main.lua не найден, используем запасной шаблон.");
     }
 
-    let gl_renderer = unsafe { Win32OpenGLRenderer::new_for_hwnd(hwnd, &assets)? };
+    let wgpu_renderer = unsafe { WgpuRenderer::new_for_hwnd(hwnd, client_w, client_h, &assets)? };
 
     let shared = Arc::new(SharedState {
         gui: Mutex::new(gui),
-        renderer: Mutex::new(Some(gl_renderer)),
+        renderer: Mutex::new(Some(wgpu_renderer)),
         running: AtomicBool::new(true),
-        width,
-        height,
+        width: client_w,
+        height: client_h,
     });
 
     unsafe {
@@ -168,8 +179,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
+        let mut client_rect = RECT::default();
+        unsafe {
+            let _ = GetClientRect(hwnd, &mut client_rect);
+        }
+        let cur_w = (client_rect.right - client_rect.left).max(1) as f32;
+        let cur_h = (client_rect.bottom - client_rect.top).max(1) as f32;
+
         let mut gui_lock = shared.gui.lock();
-        let _updated = gui_lock.update(&json!({}), shared.width as f32, shared.height as f32);
+        let _updated = gui_lock.update(&json!({}), cur_w, cur_h);
 
         let mut rend_lock = shared.renderer.lock();
         if let Some(ref mut renderer) = *rend_lock {
@@ -177,9 +195,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             drop(gui_lock);
 
             let clear_color = Color::rgba(0.06, 0.07, 0.09, 1.0);
-            unsafe {
-                let _ = renderer.render(shared.width as f32, shared.height as f32, Some(clear_color));
-            }
+            let _ = renderer.render(cur_w, cur_h, Some(clear_color));
         } else {
             drop(gui_lock);
         }

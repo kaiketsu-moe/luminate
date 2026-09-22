@@ -305,11 +305,13 @@ impl<'a> NodeParser<'a> {
             }
         }
 
+        let flags_val: u32 = tbl.get("flags").unwrap_or(0);
         Ok(UiNode {
             id,
             class_name,
             draggable: tbl.get("draggable").unwrap_or(false),
             resizable: tbl.get("resizable").unwrap_or(false),
+            flags: crate::tree::node::WindowFlags(flags_val),
             min_width: tbl.get("min_width").unwrap_or(80.0),
             min_height: tbl.get("min_height").unwrap_or(60.0),
             on_resize: tbl.get("on_resize").ok(),

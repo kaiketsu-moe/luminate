@@ -2,6 +2,17 @@ pub const UI_DSL: &str = r#"
     ui = {}
     ui.styles = nil
 
+    ui.WindowFlags = {
+        None = 0,
+        NoTitleBar = 1,
+        NoResize = 2,
+        NoMove = 4,
+        NoScrollbar = 8,
+        NoCollapse = 16,
+        AlwaysAutoResize = 32,
+        NoBackground = 64,
+    }
+
     function ui.load_styles(stylesheet)
         ui.styles = stylesheet
     end
@@ -31,11 +42,28 @@ pub const UI_DSL: &str = r#"
     function ui.Window(props)
         props = props or {}
         local st = merge_styles(props.class or "window", props)
+        local flags = props.flags or 0
+        local no_resize = (flags % 4 >= 2)
+        local no_move = (flags % 8 >= 4)
+        local is_drag
+        if props.draggable ~= nil then
+            is_drag = props.draggable
+        else
+            is_drag = not no_move
+        end
+        local is_resize
+        if props.resizable ~= nil then
+            is_resize = props.resizable
+        else
+            is_resize = not no_resize
+        end
+
         return {
             id = props.id or "window",
             class = props.class,
-            draggable = (props.draggable ~= nil and props.draggable) or false,
-            resizable = (props.resizable ~= nil and props.resizable) or false,
+            draggable = is_drag,
+            resizable = is_resize,
+            flags = flags,
             min_width = props.min_width or st.min_width or 120.0,
             min_height = props.min_height or st.min_height or 80.0,
             on_resize = props.on_resize or st.on_resize or "resize_window",
