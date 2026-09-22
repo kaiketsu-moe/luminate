@@ -8,12 +8,13 @@ use luminate::{
 use std::time::Instant;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW,
     PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE, SW_SHOW, WM_DESTROY, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 struct AppState {
@@ -22,6 +23,28 @@ struct AppState {
     running: bool,
     width: u32,
     height: u32,
+}
+
+impl AppState {
+    fn render_frame(&mut self, elapsed: f32, current_fps: f32) {
+        let mut dl = DrawList::new();
+        self.demo.build_draw_list(
+            &mut dl,
+            self.width as f32,
+            self.height as f32,
+            elapsed,
+            current_fps,
+            "DirectX 11 (GPU)",
+        );
+
+        if let Some(ref mut renderer) = self.renderer {
+            renderer.compile_draw_list_to_mesh(&dl);
+            let clear_color = Color::rgba(0.06, 0.07, 0.09, 1.0);
+            unsafe {
+                let _ = renderer.render(self.width as f32, self.height as f32, Some(clear_color));
+            }
+        }
+    }
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -65,8 +88,20 @@ unsafe extern "system" fn wnd_proc(
                     state.width = w;
                     state.height = h;
                     if let Some(ref mut r) = state.renderer {
-                        let _ = unsafe { r.device_ctx.resize(w, h) };
+                        let _ = unsafe { r.resize(w, h) };
                     }
+                    state.render_frame(0.0, 60.0);
+                }
+                return LRESULT(0);
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                unsafe {
+                    let _ = BeginPaint(hwnd, &mut ps);
+                }
+                state.render_frame(0.0, 60.0);
+                unsafe {
+                    let _ = EndPaint(hwnd, &ps);
                 }
                 return LRESULT(0);
             }
@@ -153,7 +188,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut current_fps = 0.0f32;
     let start_time = Instant::now();
 
-    let mut dl = DrawList::new();
     let mut msg = MSG::default();
 
     while state.running {
@@ -172,22 +206,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             last_fps_time = Instant::now();
         }
 
-        state.demo.build_draw_list(
-            &mut dl,
-            state.width as f32,
-            state.height as f32,
-            elapsed,
-            current_fps,
-            "DirectX 11 (GPU)",
-        );
-
-        if let Some(ref mut renderer) = state.renderer {
-            renderer.compile_draw_list_to_mesh(&dl);
-            let clear_color = Color::rgba(0.06, 0.07, 0.09, 1.0);
-            unsafe {
-                let _ = renderer.render(state.width as f32, state.height as f32, Some(clear_color));
-            }
-        }
+        state.render_frame(elapsed, current_fps);
     }
 
     Ok(())

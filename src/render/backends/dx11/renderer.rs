@@ -82,6 +82,11 @@ impl Win32Dx11Renderer {
         self.device_ctx.release_render_target();
     }
 
+    /// Ресайз SwapChain и RenderTargetView при изменении размера окна
+    pub unsafe fn resize(&mut self, width: u32, height: u32) -> Result<(), Box<dyn std::error::Error>> {
+        self.device_ctx.resize(width, height)
+    }
+
     unsafe fn init_with_context(
         device_ctx: Dx11DeviceContext,
         assets: &AssetManager,

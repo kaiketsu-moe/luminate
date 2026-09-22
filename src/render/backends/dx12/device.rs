@@ -253,4 +253,48 @@ impl Dx12DeviceContext {
     pub fn release_render_targets(&mut self) {
         self.render_targets = [None, None];
     }
+
+    /// Ресайз SwapChain и пересоздание RenderTargetViews
+    pub unsafe fn resize(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let w = width.max(1);
+        let h = height.max(1);
+        if self.width == w && self.height == h {
+            return Ok(());
+        }
+
+        if let Some(ref swap_chain) = self.swap_chain {
+            // 1. Освобождаем все ссылки на старые back buffers
+            self.render_targets = [None, None];
+
+            // 2. Ресайзим SwapChain буферы
+            swap_chain.ResizeBuffers(
+                0,
+                w,
+                h,
+                DXGI_FORMAT_R8G8B8A8_UNORM,
+                windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0),
+            )?;
+
+            self.frame_index = swap_chain.GetCurrentBackBufferIndex() as usize;
+
+            // 3. Пересоздаем RTV-дескрипторы для новых буферов
+            if let Some(ref rtv_heap) = self.rtv_heap {
+                let mut rtv_handle = rtv_heap.GetCPUDescriptorHandleForHeapStart();
+                for n in 0..FRAME_COUNT {
+                    let buffer: ID3D12Resource = swap_chain.GetBuffer(n as u32)?;
+                    self.device.CreateRenderTargetView(&buffer, None, rtv_handle);
+                    self.render_targets[n] = Some(buffer);
+                    rtv_handle.ptr += self.rtv_descriptor_size;
+                }
+            }
+
+            self.width = w;
+            self.height = h;
+        }
+        Ok(())
+    }
 }

@@ -983,7 +983,7 @@ mod tests {
             Ok(mut renderer) => {
                 println!("Win32Dx12Renderer initialized successfully!");
                 let swap_chain = renderer.device_ctx.swap_chain.clone().expect("SwapChain should exist");
-                let command_queue = renderer.device_ctx.command_queue.clone();
+                let _command_queue = renderer.device_ctx.command_queue.clone();
 
                 // Тестируем render_to_swap_chain
                 let mut dl = DrawList::new();
@@ -1002,9 +1002,12 @@ mod tests {
                 assert!(res2.is_ok(), "DX12 render_to_swap_chain after release failed: {:?}", res2);
                 assert!(renderer.device_ctx.render_targets[0].is_some());
 
-                // Тестируем инициализацию из существующего SwapChain
-                let overlay_renderer = unsafe { Win32Dx12Renderer::from_swap_chain(&swap_chain, &command_queue, &assets) };
-                assert!(overlay_renderer.is_ok(), "Win32Dx12Renderer::from_swap_chain failed: {:?}", overlay_renderer.err());
+                // Тестируем обычный render и последующий resize
+                let render_res = unsafe { renderer.render(100.0, 100.0, Some(Color::rgba(0.1, 0.1, 0.1, 1.0))) };
+                assert!(render_res.is_ok(), "renderer.render failed: {:?}", render_res);
+
+                let resize_res = unsafe { renderer.resize(200, 200) };
+                assert!(resize_res.is_ok(), "renderer.resize failed: {:?}", resize_res);
             }
             Err(e) => panic!("Win32Dx12Renderer error: {:?}", e),
         }

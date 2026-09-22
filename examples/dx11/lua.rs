@@ -11,12 +11,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW,
     PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, MSG, PM_REMOVE, SW_SHOW, WM_DESTROY, WM_LBUTTONUP,
-    WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 #[allow(dead_code)]
@@ -26,6 +27,22 @@ struct SharedState {
     running: AtomicBool,
     width: u32,
     height: u32,
+}
+
+impl SharedState {
+    fn render_frame(&self, w: f32, h: f32) {
+        let mut gui_lock = self.gui.lock();
+        let _ = gui_lock.update(&json!({}), w, h);
+        let mut rend_lock = self.renderer.lock();
+        if let Some(ref mut renderer) = *rend_lock {
+            renderer.compile_draw_list_to_mesh(&gui_lock.current_draw_list);
+            drop(gui_lock);
+            let clear_color = Color::rgba(0.06, 0.07, 0.09, 1.0);
+            unsafe {
+                let _ = renderer.render(w, h, Some(clear_color));
+            }
+        }
+    }
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -70,8 +87,26 @@ unsafe extern "system" fn wnd_proc(
                 if w > 0 && h > 0 {
                     shared.gui.lock().mark_dirty();
                     if let Some(ref mut r) = *shared.renderer.lock() {
-                        let _ = unsafe { r.device_ctx.resize(w, h) };
+                        let _ = unsafe { r.resize(w, h) };
                     }
+                    shared.render_frame(w as f32, h as f32);
+                }
+                return LRESULT(0);
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                unsafe {
+                    let _ = BeginPaint(hwnd, &mut ps);
+                }
+                let mut client_rect = windows::Win32::Foundation::RECT::default();
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client_rect);
+                }
+                let cur_w = (client_rect.right - client_rect.left).max(1) as f32;
+                let cur_h = (client_rect.bottom - client_rect.top).max(1) as f32;
+                shared.render_frame(cur_w, cur_h);
+                unsafe {
+                    let _ = EndPaint(hwnd, &ps);
                 }
                 return LRESULT(0);
             }
@@ -186,21 +221,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let cur_w = (client_rect.right - client_rect.left).max(1) as f32;
         let cur_h = (client_rect.bottom - client_rect.top).max(1) as f32;
 
-        let mut gui_lock = shared.gui.lock();
-        let _updated = gui_lock.update(&json!({}), cur_w, cur_h);
-
-        let mut rend_lock = shared.renderer.lock();
-        if let Some(ref mut renderer) = *rend_lock {
-            renderer.compile_draw_list_to_mesh(&gui_lock.current_draw_list);
-            drop(gui_lock);
-
-            let clear_color = Color::rgba(0.06, 0.07, 0.09, 1.0);
-            unsafe {
-                let _ = renderer.render(cur_w, cur_h, Some(clear_color));
-            }
-        } else {
-            drop(gui_lock);
-        }
+        shared.render_frame(cur_w, cur_h);
     }
 
     Ok(())

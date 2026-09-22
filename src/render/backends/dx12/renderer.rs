@@ -126,6 +126,25 @@ impl Win32Dx12Renderer {
         self.device_ctx.release_render_targets();
     }
 
+    /// Ресайз SwapChain и кадровых буферов при изменении размера окна (с предварительной синхронизацией GPU)
+    pub unsafe fn resize(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let idx = self.device_ctx.frame_index.min(FRAME_COUNT - 1);
+        let fence_val = self.fence_values[idx] + 1;
+        self.device_ctx.command_queue.Signal(&self.fence, fence_val)?;
+        self.fence_values[idx] = fence_val;
+
+        if self.fence.GetCompletedValue() < fence_val {
+            self.fence.SetEventOnCompletion(fence_val, self.fence_event)?;
+            WaitForSingleObject(self.fence_event, windows::Win32::System::Threading::INFINITE);
+        }
+
+        self.device_ctx.resize(width, height)
+    }
+
     unsafe fn init_with_context(
         device_ctx: Dx12DeviceContext,
         assets: &AssetManager,
@@ -644,7 +663,9 @@ impl Win32Dx12Renderer {
                     }),
                 },
             };
-            cmd_list.ResourceBarrier(&[barrier]);
+            let mut barriers = [barrier];
+            cmd_list.ResourceBarrier(&barriers);
+            std::mem::ManuallyDrop::drop(&mut (*barriers[0].Anonymous.Transition).pResource);
 
             let mut rtv_handle = self.device_ctx.rtv_heap.as_ref().unwrap().GetCPUDescriptorHandleForHeapStart();
             rtv_handle.ptr += idx * self.device_ctx.rtv_descriptor_size;
@@ -808,7 +829,9 @@ impl Win32Dx12Renderer {
                     }),
                 },
             };
-            cmd_list.ResourceBarrier(&[barrier]);
+            let mut barriers = [barrier];
+            cmd_list.ResourceBarrier(&barriers);
+            std::mem::ManuallyDrop::drop(&mut (*barriers[0].Anonymous.Transition).pResource);
         }
 
         cmd_list.Close()?;
