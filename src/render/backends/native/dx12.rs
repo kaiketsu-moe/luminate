@@ -8,6 +8,7 @@ use crate::render::gpu::{GpuFontAtlasData, GpuMesh};
 use std::ffi::c_void;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D12::{ID3D12CommandQueue, ID3D12Device, ID3D12GraphicsCommandList};
+use windows::Win32::Graphics::Dxgi::IDXGISwapChain3;
 use windows::core::Interface;
 
 pub struct NativeDx12Renderer {
@@ -46,6 +47,27 @@ impl NativeDx12Renderer {
         }
 
         Self::init_with_backend(raw, assets)
+    }
+
+    pub unsafe fn from_swap_chain(
+        swap_chain: &IDXGISwapChain3,
+        command_queue: &ID3D12CommandQueue,
+        assets: &AssetManager,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let raw = luminate_dx12_create_from_swapchain(swap_chain.as_raw(), command_queue.as_raw());
+        if raw.is_null() {
+            return Err("Failed to create C++ DirectX 12 backend from swap chain".into());
+        }
+
+        Self::init_with_backend(raw, assets)
+    }
+
+    pub fn release_render_targets(&mut self) {
+        if !self.raw.is_null() {
+            unsafe {
+                luminate_dx12_release_render_targets(self.raw);
+            }
+        }
     }
 
     unsafe fn init_with_backend(
@@ -303,6 +325,29 @@ impl NativeDx12Renderer {
 
         if !ok {
             return Err("Native DX12 render_command_list failed".into());
+        }
+
+        Ok(())
+    }
+
+    pub unsafe fn render_to_swap_chain(
+        &mut self,
+        swap_chain: &IDXGISwapChain3,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if self.raw.is_null() {
+            return Err("NativeDx12Renderer is uninitialized".into());
+        }
+
+        let (w, h) = if let Ok(desc) = swap_chain.GetDesc() {
+            (desc.BufferDesc.Width as f32, desc.BufferDesc.Height as f32)
+        } else {
+            (1920.0, 1080.0)
+        };
+
+        let draw_data = self.prepare_draw_data(w, h);
+        let ok = luminate_dx12_render_to_swapchain(self.raw, swap_chain.as_raw(), &draw_data);
+        if !ok {
+            return Err("Native DX12 render_to_swapchain failed".into());
         }
 
         Ok(())

@@ -116,6 +116,11 @@ unsafe extern "C" {
         d3d12_command_queue: *mut c_void,
     ) -> *mut LuminateDx12Backend;
 
+    pub fn luminate_dx12_create_from_swapchain(
+        dxgi_swapchain: *mut c_void,
+        d3d12_command_queue: *mut c_void,
+    ) -> *mut LuminateDx12Backend;
+
     pub fn luminate_dx12_destroy(backend: *mut LuminateDx12Backend);
 
     pub fn luminate_dx12_resize(
@@ -123,6 +128,8 @@ unsafe extern "C" {
         width: u32,
         height: u32,
     ) -> bool;
+
+    pub fn luminate_dx12_release_render_targets(backend: *mut LuminateDx12Backend);
 
     pub fn luminate_dx12_create_texture(
         backend: *mut LuminateDx12Backend,
@@ -150,6 +157,12 @@ unsafe extern "C" {
     pub fn luminate_dx12_render_command_list(
         backend: *mut LuminateDx12Backend,
         d3d12_cmd_list: *mut c_void,
+        draw_data: *const LuminateDrawData,
+    ) -> bool;
+
+    pub fn luminate_dx12_render_to_swapchain(
+        backend: *mut LuminateDx12Backend,
+        dxgi_swapchain: *mut c_void,
         draw_data: *const LuminateDrawData,
     ) -> bool;
 }

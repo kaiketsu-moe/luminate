@@ -631,6 +631,77 @@ LuminateDx12Backend* luminate_dx12_create_from_device(void* d3d12_device, void* 
     return backend;
 }
 
+LuminateDx12Backend* luminate_dx12_create_from_swapchain(void* dxgi_swapchain, void* d3d12_command_queue)
+{
+    if (!dxgi_swapchain || !d3d12_command_queue) return nullptr;
+
+    auto backend = new LuminateDx12Backend();
+    backend->CommandQueue = (ID3D12CommandQueue*)d3d12_command_queue;
+
+    ComPtr<IUnknown> unk = (IUnknown*)dxgi_swapchain;
+    if (FAILED(unk.As(&backend->SwapChain)))
+    {
+        delete backend;
+        return nullptr;
+    }
+
+    if (FAILED(backend->SwapChain->GetDevice(IID_PPV_ARGS(backend->Device.GetAddressOf()))))
+    {
+        delete backend;
+        return nullptr;
+    }
+
+    // RTV Heap
+    D3D12_DESCRIPTOR_HEAP_DESC rtv_desc = {};
+    rtv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    rtv_desc.NumDescriptors = FRAME_COUNT;
+    if (FAILED(backend->Device->CreateDescriptorHeap(&rtv_desc, IID_PPV_ARGS(backend->RtvDescHeap.GetAddressOf()))))
+    {
+        delete backend;
+        return nullptr;
+    }
+    backend->RtvDescriptorSize = backend->Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+
+    // Frame Resources & Allocators
+    if (!backend->CreateRtvForSwapchain())
+    {
+        delete backend;
+        return nullptr;
+    }
+
+    for (UINT i = 0; i < FRAME_COUNT; ++i)
+    {
+        backend->Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(backend->Frames[i].CommandAllocator.GetAddressOf()));
+    }
+
+    // Command List
+    backend->Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, backend->Frames[0].CommandAllocator.Get(), nullptr, IID_PPV_ARGS(backend->CommandList.GetAddressOf()));
+    backend->CommandList->Close();
+
+    // Fence
+    backend->Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(backend->Fence.GetAddressOf()));
+    backend->FenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+
+    // Pipeline
+    if (!backend->InitPipeline())
+    {
+        delete backend;
+        return nullptr;
+    }
+
+    return backend;
+}
+
+void luminate_dx12_release_render_targets(LuminateDx12Backend* backend)
+{
+    if (!backend) return;
+    backend->WaitForGpu();
+    for (UINT i = 0; i < FRAME_COUNT; ++i)
+    {
+        backend->Frames[i].RenderTarget.Reset();
+    }
+}
+
 void luminate_dx12_destroy(LuminateDx12Backend* backend)
 {
     if (backend)
@@ -769,6 +840,71 @@ bool luminate_dx12_render_command_list(
     float h = draw_data->display_size[1];
 
     backend->RenderDrawDataInternal(cmd_list, draw_data, frame, w, h);
+    return true;
+}
+
+bool luminate_dx12_render_to_swapchain(
+    LuminateDx12Backend* backend,
+    void* dxgi_swapchain,
+    const LuminateDrawData* draw_data
+)
+{
+    if (!backend || !backend->Device || !backend->CommandQueue || !dxgi_swapchain || !draw_data) return false;
+
+    if (!backend->SwapChain || backend->SwapChain.Get() != (IDXGISwapChain3*)dxgi_swapchain)
+    {
+        ComPtr<IUnknown> unk = (IUnknown*)dxgi_swapchain;
+        if (FAILED(unk.As(&backend->SwapChain))) return false;
+    }
+
+    if (!backend->Frames[0].RenderTarget)
+    {
+        if (!backend->CreateRtvForSwapchain()) return false;
+    }
+
+    UINT frame_index = backend->SwapChain->GetCurrentBackBufferIndex();
+    if (frame_index >= FRAME_COUNT) frame_index = FRAME_COUNT - 1;
+
+    FrameContext& frame = backend->Frames[frame_index];
+
+    if (frame.FenceValue != 0 && backend->Fence->GetCompletedValue() < frame.FenceValue)
+    {
+        backend->Fence->SetEventOnCompletion(frame.FenceValue, backend->FenceEvent);
+        WaitForSingleObject(backend->FenceEvent, 500);
+    }
+
+    frame.CommandAllocator->Reset();
+    backend->CommandList->Reset(frame.CommandAllocator.Get(), nullptr);
+
+    // Transition back buffer: PRESENT -> RENDER_TARGET
+    D3D12_RESOURCE_BARRIER barrier = {};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = frame.RenderTarget.Get();
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    backend->CommandList->ResourceBarrier(1, &barrier);
+
+    backend->CommandList->OMSetRenderTargets(1, &frame.RtvHandle, FALSE, nullptr);
+
+    float w = draw_data->display_size[0];
+    float h = draw_data->display_size[1];
+    backend->RenderDrawDataInternal(backend->CommandList.Get(), draw_data, frame, w, h);
+
+    // Transition back buffer: RENDER_TARGET -> PRESENT
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+    backend->CommandList->ResourceBarrier(1, &barrier);
+
+    backend->CommandList->Close();
+
+    ID3D12CommandList* lists[] = { backend->CommandList.Get() };
+    backend->CommandQueue->ExecuteCommandLists(1, lists);
+
+    backend->CurrentFenceValue++;
+    backend->CommandQueue->Signal(backend->Fence.Get(), backend->CurrentFenceValue);
+    frame.FenceValue = backend->CurrentFenceValue;
+
     return true;
 }
 
