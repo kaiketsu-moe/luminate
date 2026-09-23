@@ -29,8 +29,8 @@ pub use render::{
 };
 #[cfg(windows)]
 pub use render::{
-    Dx11DeviceContext, Dx11StateGuard, Dx12DeviceContext, DxDrawCall, DxMesh, DxVertex, Win32Dx11Renderer,
-    Win32Dx12Renderer, Win32VulkanRenderer,
+    Dx11DeviceContext, Dx11StateGuard, Dx12DeviceContext, DxDrawCall, DxMesh, DxVertex,
+    NativeDx11Renderer, NativeDx12Renderer, Win32Dx11Renderer, Win32Dx12Renderer, Win32VulkanRenderer,
 };
 pub use script::ScriptEngine;
 pub use tree::{
@@ -876,6 +876,202 @@ mod tests {
         // 6. Тестируем инициализацию рендерера напрямую из SwapChain: Win32Dx11Renderer::from_swap_chain
         let overlay_renderer = unsafe { Win32Dx11Renderer::from_swap_chain(&swap_chain, &assets) };
         assert!(overlay_renderer.is_ok(), "from_swap_chain failed: {:?}", overlay_renderer.err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_native_dx11_init_and_render() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        let assets = AssetManager::new();
+        let hinstance = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(windows::core::PCWSTR::null()).unwrap() };
+        let class_name = windows::core::w!("NativeDx11TestClass");
+        unsafe extern "system" fn dummy_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, w, l) }
+        }
+        let wnd_class = windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW {
+            cbSize: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(dummy_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::RegisterClassExW(&wnd_class); }
+        let hwnd = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::CreateWindowExW(
+                Default::default(),
+                class_name,
+                windows::core::w!("Native DX11 Test"),
+                windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW,
+                0, 0, 400, 300,
+                None, None, Some(windows::Win32::Foundation::HINSTANCE(hinstance.0)), None,
+            ).unwrap()
+        };
+
+        let mut renderer = match unsafe { NativeDx11Renderer::new_for_hwnd(hwnd, 400, 300, &assets) } {
+            Ok(r) => r,
+            Err(e) => {
+                println!("Native D3D11 device not available on this runner: {:?}", e);
+                return;
+            }
+        };
+
+        let mut dl = DrawList::new();
+        dl.add_rect(DrawRect::new(10.0, 10.0, 100.0, 50.0), 4.0, Some(Color::rgba(0.2, 0.4, 0.8, 1.0)), Some(Color::WHITE), 1.0);
+        dl.add_circle(DrawVec2::new(150.0, 50.0), 20.0, Some(Color::RED), None, 0.0);
+        dl.add_line(DrawVec2::new(10.0, 80.0), DrawVec2::new(200.0, 80.0), Color::GREEN, 2.0);
+        dl.add_text("Native C++ DX11", DrawRect::new(10.0, 90.0, 150.0, 25.0), None, 14.0, Color::WHITE, None, false, false);
+        renderer.compile_draw_list_to_mesh(&dl);
+
+        let res = unsafe { renderer.render(400.0, 300.0, Some(Color::rgba(0.05, 0.05, 0.05, 1.0))) };
+        assert!(res.is_ok(), "Native DX11 render failed: {:?}", res);
+
+        let resize_res = unsafe { renderer.resize(500, 400) };
+        assert!(resize_res.is_ok(), "Native DX11 resize failed: {:?}", resize_res);
+
+        // Test dynamic texture creation and destruction
+        let dummy_pixels = [255u8; 16]; // 2x2 RGBA
+        let tex = renderer.create_texture(&dummy_pixels, 2, 2);
+        assert!(!tex.is_null(), "Native DX11 texture creation failed");
+        renderer.destroy_texture(tex);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_native_dx11_with_main_lua() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        let assets = AssetManager::new();
+        assets.add_search_dir(".");
+        assets.add_search_dir("scripts");
+        let custom_registry = CustomElementRegistry::new();
+        let mut gui = GuiContext::with_custom(assets.clone(), custom_registry).unwrap();
+        let main_script = assets.load_text("scripts/main.lua").expect("scripts/main.lua not found");
+        gui.script_engine.load_script(&main_script).unwrap();
+        let updated = gui.update(&json!({}), 1000.0, 720.0);
+        println!("GUI updated: {}, draw list commands: {}", updated, gui.current_draw_list.commands.len());
+        for (i, cmd) in gui.current_draw_list.commands.iter().enumerate() {
+            println!("CMD {}: {:?}", i, cmd);
+        }
+        assert!(!gui.current_draw_list.commands.is_empty(), "Draw list is empty!");
+
+        let hinstance = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(windows::core::PCWSTR::null()).unwrap() };
+        let class_name = windows::core::w!("NativeDx11MainLuaClass");
+        unsafe extern "system" fn dummy_wnd_proc2(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, w, l) }
+        }
+        let wnd_class = windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW {
+            cbSize: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(dummy_wnd_proc2),
+            hInstance: hinstance.into(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::RegisterClassExW(&wnd_class); }
+        let hwnd = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::CreateWindowExW(
+                Default::default(),
+                class_name,
+                windows::core::w!("Test Window"),
+                windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW,
+                0, 0, 1000, 720,
+                None, None, Some(windows::Win32::Foundation::HINSTANCE(hinstance.0)), None,
+            ).unwrap()
+        };
+        let mut renderer = unsafe { NativeDx11Renderer::new_for_hwnd(hwnd, 1000, 720, &assets) }.unwrap();
+        renderer.compile_draw_list_to_mesh(&gui.current_draw_list);
+        println!("Vertices: {}, Indices: {}, Draw calls: {}", renderer.mesh.vertices.len(), renderer.mesh.indices.len(), renderer.mesh.draw_calls.len());
+        for (i, call) in renderer.mesh.draw_calls.iter().enumerate() {
+            println!("Call {}: indices={}, offset={}, clip={:?}, tex={}", i, call.index_count, call.index_offset, call.clip_rect, call.texture_id);
+        }
+        let res = unsafe { renderer.render(1000.0, 720.0, Some(Color::rgba(0.06, 0.07, 0.09, 1.0))) };
+        println!("Render result: {:?}", res);
+        assert!(res.is_ok());
+
+        // Test NativeDx12Renderer with the same GUI
+        let hinstance2 = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(windows::core::PCWSTR::null()).unwrap() };
+        let class_name2 = windows::core::w!("NativeDx12MainLuaClass");
+        unsafe extern "system" fn dummy_wnd_proc3(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, w, l) }
+        }
+        let wnd_class2 = windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW {
+            cbSize: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(dummy_wnd_proc3),
+            hInstance: hinstance2.into(),
+            lpszClassName: class_name2,
+            ..Default::default()
+        };
+        unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::RegisterClassExW(&wnd_class2); }
+        let hwnd2 = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::CreateWindowExW(
+                Default::default(),
+                class_name2,
+                windows::core::w!("Test Window 2"),
+                windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW,
+                0, 0, 1000, 720,
+                None, None, Some(windows::Win32::Foundation::HINSTANCE(hinstance2.0)), None,
+            ).unwrap()
+        };
+        let mut native_dx12 = unsafe { NativeDx12Renderer::new_for_hwnd(hwnd2, 1000, 720, &assets) }.unwrap();
+        native_dx12.compile_draw_list_to_mesh(&gui.current_draw_list);
+        println!("Native DX12 Vertices: {}, Indices: {}, Draw calls: {}", native_dx12.mesh.vertices.len(), native_dx12.mesh.indices.len(), native_dx12.mesh.draw_calls.len());
+        let dx12_res = unsafe { native_dx12.render(1000.0, 720.0, Some(Color::rgba(0.06, 0.07, 0.09, 1.0))) };
+        assert!(dx12_res.is_ok());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_native_dx12_init_and_render() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        let assets = AssetManager::new();
+        let hinstance = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(windows::core::PCWSTR::null()).unwrap() };
+        let class_name = windows::core::w!("NativeDx12TestClass");
+        unsafe extern "system" fn dummy_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, w, l) }
+        }
+        let wnd_class = windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW {
+            cbSize: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(dummy_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::RegisterClassExW(&wnd_class); }
+        let hwnd = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::CreateWindowExW(
+                Default::default(),
+                class_name,
+                windows::core::w!("Native DX12 Test"),
+                windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW,
+                0, 0, 400, 300,
+                None, None, Some(windows::Win32::Foundation::HINSTANCE(hinstance.0)), None,
+            ).unwrap()
+        };
+
+        let mut renderer = match unsafe { NativeDx12Renderer::new_for_hwnd(hwnd, 400, 300, &assets) } {
+            Ok(r) => r,
+            Err(e) => {
+                println!("Native D3D12 device not available on this runner: {:?}", e);
+                return;
+            }
+        };
+
+        let mut dl = DrawList::new();
+        dl.add_rect(DrawRect::new(10.0, 10.0, 100.0, 50.0), 4.0, Some(Color::rgba(0.2, 0.4, 0.8, 1.0)), Some(Color::WHITE), 1.0);
+        dl.add_circle(DrawVec2::new(150.0, 50.0), 20.0, Some(Color::RED), None, 0.0);
+        dl.add_line(DrawVec2::new(10.0, 80.0), DrawVec2::new(200.0, 80.0), Color::GREEN, 2.0);
+        dl.add_text("Native C++ DX12", DrawRect::new(10.0, 90.0, 150.0, 25.0), None, 14.0, Color::WHITE, None, false, false);
+        renderer.compile_draw_list_to_mesh(&dl);
+
+        let res = unsafe { renderer.render(400.0, 300.0, Some(Color::rgba(0.05, 0.05, 0.05, 1.0))) };
+        assert!(res.is_ok(), "Native DX12 render failed: {:?}", res);
+
+        let resize_res = unsafe { renderer.resize(500, 400) };
+        assert!(resize_res.is_ok(), "Native DX12 resize failed: {:?}", resize_res);
+
+        // Test dynamic texture creation and destruction
+        let dummy_pixels = [255u8; 16]; // 2x2 RGBA
+        let tex_id = renderer.create_texture(&dummy_pixels, 2, 2);
+        assert_ne!(tex_id, 0, "Native DX12 texture creation failed");
+        renderer.destroy_texture(tex_id);
     }
 
     #[test]

@@ -64,6 +64,32 @@ impl GuiContext {
         Self::with_options(assets, custom_registry, mode)
     }
 
+    pub fn with_script_engine(script_engine: ScriptEngine, assets: AssetManager) -> Self {
+        #[cfg(windows)]
+        let renderer = Win32GdiRenderer::new();
+        let mode = assets.mode();
+
+        Self {
+            script_engine,
+            layout_engine: LayoutEngine::new(),
+            input: InputContext::new(),
+            #[cfg(windows)]
+            renderer,
+            assets,
+            current_tree: None,
+            current_draw_list: DrawList::new(),
+            layouts: HashMap::new(),
+            width: 800.0,
+            height: 600.0,
+            mode,
+            entrypoint_path: None,
+            hmr_watcher: None,
+            dpi_scale: 1.0,
+            is_dirty: true,
+            last_state: None,
+        }
+    }
+
     pub fn with_options(
         assets: AssetManager,
         custom_registry: CustomElementRegistry,
@@ -254,14 +280,19 @@ impl GuiContext {
             obj.entry("height").or_insert_with(|| serde_json::json!(height));
         }
 
-        if let Ok(tree) = self.script_engine.render_tree(&props) {
-            let _ = self.layout_engine.compute(&tree, width, height);
-            std::mem::swap(&mut self.layouts, self.layout_engine.layouts_mut());
-            self.current_draw_list = self.compile_draw_list(&tree);
-            self.current_tree = Some(tree);
-            true
-        } else {
-            hmr_reloaded
+        match self.script_engine.render_tree(&props) {
+            Ok(tree) => {
+                let _ = self.layout_engine.compute(&tree, width, height);
+                std::mem::swap(&mut self.layouts, self.layout_engine.layouts_mut());
+                self.current_draw_list = self.compile_draw_list(&tree);
+                self.current_tree = Some(tree);
+                true
+            }
+            Err(e) => {
+                log::error!("[GuiContext] render_tree error: {:?}", e);
+                eprintln!("[GuiContext] render_tree error: {:?}", e);
+                hmr_reloaded
+            }
         }
     }
 

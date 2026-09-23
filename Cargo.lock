@@ -834,6 +834,7 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "bytemuck",
+ "cc",
  "env_logger",
  "fontdue",
  "image",

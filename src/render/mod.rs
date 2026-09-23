@@ -6,8 +6,8 @@ pub mod image_cache;
 
 #[cfg(windows)]
 pub use backends::{
-    Dx11DeviceContext, Dx11StateGuard, Dx12DeviceContext, DxDrawCall, DxMesh, DxVertex, Win32Dx11Renderer,
-    Win32Dx12Renderer, Win32VulkanRenderer,
+    Dx11DeviceContext, Dx11StateGuard, Dx12DeviceContext, DxDrawCall, DxMesh, DxVertex,
+    NativeDx11Renderer, NativeDx12Renderer, Win32Dx11Renderer, Win32Dx12Renderer, Win32VulkanRenderer,
 };
 pub use backends::Win32GdiRenderer;
 pub use backends::WgpuRenderer;

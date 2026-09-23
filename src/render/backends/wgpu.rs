@@ -78,11 +78,30 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 "#;
 
 impl WgpuRenderer {
+    pub unsafe fn new_for_hwnd_transparent(
+        hwnd: HWND,
+        width: u32,
+        height: u32,
+        assets: &AssetManager,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::new_for_hwnd_internal(hwnd, width, height, assets, true)
+    }
+
     pub unsafe fn new_for_hwnd(
         hwnd: HWND,
         width: u32,
         height: u32,
         assets: &AssetManager,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::new_for_hwnd_internal(hwnd, width, height, assets, false)
+    }
+
+    unsafe fn new_for_hwnd_internal(
+        hwnd: HWND,
+        width: u32,
+        height: u32,
+        assets: &AssetManager,
+        transparent: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let instance = wgpu::Instance::default();
 
@@ -123,13 +142,37 @@ impl WgpuRenderer {
             .find(|f| !f.is_srgb())
             .unwrap_or(surface_caps.formats[0]);
 
-        // Для предотвращения белой пленки/полупрозрачности окна в Windows DWM строго используем Opaque
-        let alpha_mode = surface_caps
-            .alpha_modes
-            .iter()
-            .copied()
-            .find(|&a| a == wgpu::CompositeAlphaMode::Opaque)
-            .unwrap_or(wgpu::CompositeAlphaMode::Auto);
+        // Для прозрачных оверлеев используем PreMultiplied/PostMultiplied; для обычных окон — Opaque
+        let alpha_mode = if transparent {
+            surface_caps
+                .alpha_modes
+                .iter()
+                .copied()
+                .find(|&a| a == wgpu::CompositeAlphaMode::PreMultiplied)
+                .or_else(|| {
+                    surface_caps
+                        .alpha_modes
+                        .iter()
+                        .copied()
+                        .find(|&a| a == wgpu::CompositeAlphaMode::PostMultiplied)
+                })
+                .or_else(|| {
+                    surface_caps
+                        .alpha_modes
+                        .iter()
+                        .copied()
+                        .find(|&a| a == wgpu::CompositeAlphaMode::Inherit)
+                })
+                .unwrap_or(surface_caps.alpha_modes[0])
+        } else {
+            surface_caps
+                .alpha_modes
+                .iter()
+                .copied()
+                .find(|&a| a == wgpu::CompositeAlphaMode::Opaque)
+                .unwrap_or(wgpu::CompositeAlphaMode::Auto)
+        };
+        log::info!("WGPU Surface Alpha Mode (transparent={}): {:?}", transparent, alpha_mode);
 
         let w = width.max(1);
         let h = height.max(1);

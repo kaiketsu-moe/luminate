@@ -17,7 +17,8 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
-pub const FRAME_COUNT: usize = 2;
+pub const MAX_BUFFERS: usize = 8;
+pub const FRAME_COUNT: usize = MAX_BUFFERS;
 
 pub struct Dx12DeviceContext {
     pub device: ID3D12Device,
@@ -25,9 +26,10 @@ pub struct Dx12DeviceContext {
     pub swap_chain: Option<IDXGISwapChain3>,
     pub rtv_heap: Option<ID3D12DescriptorHeap>,
     pub rtv_descriptor_size: usize,
-    pub render_targets: [Option<ID3D12Resource>; FRAME_COUNT],
-    pub command_allocators: [Option<ID3D12CommandAllocator>; FRAME_COUNT],
+    pub render_targets: [Option<ID3D12Resource>; MAX_BUFFERS],
+    pub command_allocators: [Option<ID3D12CommandAllocator>; MAX_BUFFERS],
     pub command_list: Option<ID3D12GraphicsCommandList>,
+    pub buffer_count: usize,
     pub frame_index: usize,
     pub width: u32,
     pub height: u32,
@@ -85,7 +87,7 @@ impl Dx12DeviceContext {
 
         // 6. RTV дескрипторы для кадровых буферов
         let mut rtv_handle = rtv_heap.GetCPUDescriptorHandleForHeapStart();
-        let mut render_targets: [Option<ID3D12Resource>; FRAME_COUNT] = [None, None];
+        let mut render_targets: [Option<ID3D12Resource>; MAX_BUFFERS] = [const { None }; MAX_BUFFERS];
 
         for n in 0..FRAME_COUNT {
             let buffer: ID3D12Resource = swap_chain.GetBuffer(n as u32)?;
@@ -95,7 +97,7 @@ impl Dx12DeviceContext {
         }
 
         // 7. Command Allocators и Command List
-        let mut allocators: [Option<ID3D12CommandAllocator>; FRAME_COUNT] = [None, None];
+        let mut allocators: [Option<ID3D12CommandAllocator>; MAX_BUFFERS] = [const { None }; MAX_BUFFERS];
         for n in 0..FRAME_COUNT {
             let alloc: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
             allocators[n] = Some(alloc);
@@ -118,6 +120,7 @@ impl Dx12DeviceContext {
             render_targets,
             command_allocators: allocators,
             command_list: Some(cmd_list),
+            buffer_count: FRAME_COUNT,
             frame_index,
             width: w,
             height: h,
@@ -135,9 +138,10 @@ impl Dx12DeviceContext {
             swap_chain: None,
             rtv_heap: None,
             rtv_descriptor_size: 0,
-            render_targets: [None, None],
-            command_allocators: [None, None],
+            render_targets: [const { None }; MAX_BUFFERS],
+            command_allocators: [const { None }; MAX_BUFFERS],
             command_list: Some(command_list),
+            buffer_count: 2,
             frame_index: 0,
             width: 0,
             height: 0,
@@ -152,10 +156,15 @@ impl Dx12DeviceContext {
         let device: ID3D12Device = swap_chain.GetDevice()?;
         let frame_index = swap_chain.GetCurrentBackBufferIndex() as usize;
 
+        let buffer_count = match swap_chain.GetDesc() {
+            Ok(desc) => (desc.BufferCount as usize).clamp(1, MAX_BUFFERS),
+            Err(_) => 2,
+        };
+
         // RTV Heap
         let rtv_desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-            NumDescriptors: FRAME_COUNT as u32,
+            NumDescriptors: MAX_BUFFERS as u32,
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
             NodeMask: 0,
         };
@@ -163,12 +172,12 @@ impl Dx12DeviceContext {
         let rtv_descriptor_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
 
         let mut rtv_handle = rtv_heap.GetCPUDescriptorHandleForHeapStart();
-        let mut render_targets: [Option<ID3D12Resource>; FRAME_COUNT] = [None, None];
+        let mut render_targets: [Option<ID3D12Resource>; MAX_BUFFERS] = [const { None }; MAX_BUFFERS];
 
         let mut width = 0u32;
         let mut height = 0u32;
 
-        for n in 0..FRAME_COUNT {
+        for n in 0..buffer_count {
             let buffer: ID3D12Resource = swap_chain.GetBuffer(n as u32)?;
             if n == 0 {
                 let desc = buffer.GetDesc();
@@ -181,8 +190,8 @@ impl Dx12DeviceContext {
         }
 
         // Command Allocators и Command List
-        let mut allocators: [Option<ID3D12CommandAllocator>; FRAME_COUNT] = [None, None];
-        for n in 0..FRAME_COUNT {
+        let mut allocators: [Option<ID3D12CommandAllocator>; MAX_BUFFERS] = [const { None }; MAX_BUFFERS];
+        for n in 0..buffer_count {
             let alloc: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
             allocators[n] = Some(alloc);
         }
@@ -190,7 +199,7 @@ impl Dx12DeviceContext {
         let cmd_list: ID3D12GraphicsCommandList = device.CreateCommandList(
             0,
             D3D12_COMMAND_LIST_TYPE_DIRECT,
-            allocators[frame_index.min(FRAME_COUNT - 1)].as_ref().unwrap(),
+            allocators[frame_index.min(buffer_count - 1)].as_ref().unwrap(),
             None,
         )?;
         cmd_list.Close()?;
@@ -204,6 +213,7 @@ impl Dx12DeviceContext {
             render_targets,
             command_allocators: allocators,
             command_list: Some(cmd_list),
+            buffer_count,
             frame_index,
             width,
             height,
@@ -216,11 +226,17 @@ impl Dx12DeviceContext {
         &mut self,
         swap_chain: &IDXGISwapChain3,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let buffer_count = match swap_chain.GetDesc() {
+            Ok(desc) => (desc.BufferCount as usize).clamp(1, MAX_BUFFERS),
+            Err(_) => self.buffer_count.max(2),
+        };
+        self.buffer_count = buffer_count;
+
         if self.render_targets[0].is_none() {
             if self.rtv_heap.is_none() {
                 let rtv_desc = D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-                    NumDescriptors: FRAME_COUNT as u32,
+                    NumDescriptors: MAX_BUFFERS as u32,
                     Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
                     NodeMask: 0,
                 };
@@ -232,7 +248,7 @@ impl Dx12DeviceContext {
             let rtv_heap = self.rtv_heap.as_ref().unwrap();
             let mut rtv_handle = rtv_heap.GetCPUDescriptorHandleForHeapStart();
 
-            for n in 0..FRAME_COUNT {
+            for n in 0..buffer_count {
                 let buffer: ID3D12Resource = swap_chain.GetBuffer(n as u32)?;
                 if n == 0 {
                     let desc = buffer.GetDesc();
@@ -251,7 +267,7 @@ impl Dx12DeviceContext {
     /// Сброс ссылок на буферы SwapChain.
     /// ОБЯЗАТЕЛЬНО вызывать перед `swap_chain.ResizeBuffers(...)` в хуках игры!
     pub fn release_render_targets(&mut self) {
-        self.render_targets = [None, None];
+        self.render_targets = [const { None }; MAX_BUFFERS];
     }
 
     /// Ресайз SwapChain и пересоздание RenderTargetViews
@@ -266,9 +282,11 @@ impl Dx12DeviceContext {
             return Ok(());
         }
 
-        if let Some(ref swap_chain) = self.swap_chain {
+        if self.swap_chain.is_some() {
             // 1. Освобождаем все ссылки на старые back buffers
-            self.render_targets = [None, None];
+            self.release_render_targets();
+
+            let swap_chain = self.swap_chain.as_ref().unwrap();
 
             // 2. Ресайзим SwapChain буферы
             swap_chain.ResizeBuffers(
@@ -281,10 +299,16 @@ impl Dx12DeviceContext {
 
             self.frame_index = swap_chain.GetCurrentBackBufferIndex() as usize;
 
+            let buffer_count = match swap_chain.GetDesc() {
+                Ok(desc) => (desc.BufferCount as usize).clamp(1, MAX_BUFFERS),
+                Err(_) => self.buffer_count.max(2),
+            };
+            self.buffer_count = buffer_count;
+
             // 3. Пересоздаем RTV-дескрипторы для новых буферов
             if let Some(ref rtv_heap) = self.rtv_heap {
                 let mut rtv_handle = rtv_heap.GetCPUDescriptorHandleForHeapStart();
-                for n in 0..FRAME_COUNT {
+                for n in 0..buffer_count {
                     let buffer: ID3D12Resource = swap_chain.GetBuffer(n as u32)?;
                     self.device.CreateRenderTargetView(&buffer, None, rtv_handle);
                     self.render_targets[n] = Some(buffer);

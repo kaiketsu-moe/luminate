@@ -371,13 +371,12 @@ impl Win32Dx11Renderer {
         context.RSSetViewports(Some(&[vp]));
 
         // 2. Очистка цели рендера (если задан цвет и есть RTV)
-        if let Some(ref rtv) = self.device_ctx.render_target_view {
-            if let Some(ref cc) = clear_color {
-                let clear_rgba = [cc.r, cc.g, cc.b, cc.a];
-                context.ClearRenderTargetView(rtv, &clear_rgba);
-            }
-            context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+        let rtv = self.device_ctx.render_target_view.as_ref().ok_or("Dx11 render: render_target_view is None")?;
+        if let Some(ref cc) = clear_color {
+            let clear_rgba = [cc.r, cc.g, cc.b, cc.a];
+            context.ClearRenderTargetView(rtv, &clear_rgba);
         }
+        context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
 
         // 3. Отрисовка геометрии
         self.draw_mesh(w, h)?;

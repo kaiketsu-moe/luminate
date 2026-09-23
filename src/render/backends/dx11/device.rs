@@ -36,18 +36,22 @@ impl Dx11DeviceContext {
 
         let swap_desc = DXGI_SWAP_CHAIN_DESC {
             BufferDesc: DXGI_MODE_DESC {
-                Width: w,
-                Height: h,
+                Width: 0,
+                Height: 0,
                 Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                RefreshRate: windows::Win32::Graphics::Dxgi::Common::DXGI_RATIONAL {
+                    Numerator: 60,
+                    Denominator: 1,
+                },
                 ..Default::default()
             },
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 1,
+            BufferCount: 2,
             OutputWindow: hwnd,
             Windowed: windows::core::BOOL(1),
             SwapEffect: DXGI_SWAP_EFFECT_DISCARD,
-            Flags: 0,
+            Flags: windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH.0 as u32,
         };
 
         let feature_levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0];
@@ -148,6 +152,9 @@ impl Dx11DeviceContext {
     /// Освобождение RenderTargetView.
     /// ОБЯЗАТЕЛЬНО вызывать перед `swap_chain.ResizeBuffers(...)` в хуках изменения размера окна!
     pub fn release_render_target(&mut self) {
+        unsafe {
+            self.context.OMSetRenderTargets(None, None);
+        }
         self.render_target_view = None;
     }
 
@@ -166,12 +173,13 @@ impl Dx11DeviceContext {
     pub unsafe fn resize(&mut self, width: u32, height: u32) -> Result<(), Box<dyn std::error::Error>> {
         let w = width.max(1);
         let h = height.max(1);
-        if self.width == w && self.height == h {
+        if self.width == w && self.height == h && self.render_target_view.is_some() {
             return Ok(());
         }
 
-        if let Some(ref swap_chain) = self.swap_chain {
-            self.render_target_view = None;
+        if self.swap_chain.is_some() {
+            self.release_render_target();
+            let swap_chain = self.swap_chain.as_ref().unwrap();
             unsafe {
                 swap_chain.ResizeBuffers(
                     0,
@@ -192,7 +200,12 @@ impl Dx11DeviceContext {
     pub unsafe fn present(&self, sync_interval: u32) {
         if let Some(ref swap_chain) = self.swap_chain {
             unsafe {
-                let _ = swap_chain.Present(sync_interval, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0));
+                let flags = if sync_interval == 0 {
+                    windows::Win32::Graphics::Dxgi::DXGI_PRESENT_DO_NOT_WAIT
+                } else {
+                    windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0)
+                };
+                let _ = swap_chain.Present(sync_interval, flags);
             }
         }
     }

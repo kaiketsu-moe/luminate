@@ -99,6 +99,9 @@ pub struct Win32Dx12Renderer {
     clip_stack: Vec<[f32; 4]>,
 }
 
+unsafe impl Send for Win32Dx12Renderer {}
+unsafe impl Sync for Win32Dx12Renderer {}
+
 impl Win32Dx12Renderer {
     pub unsafe fn new_for_hwnd(
         hwnd: HWND,
@@ -631,8 +634,18 @@ impl Win32Dx12Renderer {
         let device = &self.device_ctx.device;
         let command_queue = &self.device_ctx.command_queue;
 
-        let idx = frame_index.min(FRAME_COUNT - 1);
-        let allocator = self.device_ctx.command_allocators[idx].as_ref().unwrap();
+        let idx = frame_index.min(self.device_ctx.buffer_count.saturating_sub(1));
+        let allocator = match self.device_ctx.command_allocators[idx].as_ref() {
+            Some(a) => a,
+            None => return Ok(()),
+        };
+
+        let prev_fence = self.fence_values[idx];
+        if prev_fence > 0 && self.fence.GetCompletedValue() < prev_fence {
+            self.fence.SetEventOnCompletion(prev_fence, self.fence_event)?;
+            WaitForSingleObject(self.fence_event, 500);
+        }
+
         allocator.Reset()?;
 
         let cmd_list = self.device_ctx.command_list.as_ref().unwrap();
@@ -837,15 +850,10 @@ impl Win32Dx12Renderer {
         cmd_list.Close()?;
         command_queue.ExecuteCommandLists(&[Some(cmd_list.cast()?)]);
 
-        // Синхронизация GPU Fence
-        let fence_val = self.fence_values[idx] + 1;
-        command_queue.Signal(&self.fence, fence_val)?;
-        self.fence_values[idx] = fence_val;
-
-        if self.fence.GetCompletedValue() < fence_val {
-            self.fence.SetEventOnCompletion(fence_val, self.fence_event)?;
-            WaitForSingleObject(self.fence_event, windows::Win32::System::Threading::INFINITE);
-        }
+        // Асинхронный сигнал fence (без синхронной блокировки CPU в Present!)
+        let next_fence = self.fence_values.iter().copied().max().unwrap_or(0) + 1;
+        command_queue.Signal(&self.fence, next_fence)?;
+        self.fence_values[idx] = next_fence;
 
         Ok(())
     }

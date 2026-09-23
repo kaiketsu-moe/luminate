@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 description = "Lightweight cross-platform GUI engine with Lua scripting and Rust core"
 
+[build-dependencies]
+cc = "1.2"
+
 [dependencies]
 # Lua runtime
 mlua = { version = "0.12.1", features = ["luau", "vendored", "serialize", "send"] }
@@ -68,12 +71,28 @@ name = "dx11_pure"
 path = "examples/dx11/pure.rs"
 
 [[example]]
+name = "dx11_native"
+path = "examples/dx11/native_pure.rs"
+
+[[example]]
+name = "dx11_native_lua"
+path = "examples/dx11/native_lua.rs"
+
+[[example]]
 name = "dx11_lua"
 path = "examples/dx11/lua.rs"
 
 [[example]]
 name = "dx12_pure"
 path = "examples/dx12/pure.rs"
+
+[[example]]
+name = "dx12_native"
+path = "examples/dx12/native_pure.rs"
+
+[[example]]
+name = "dx12_native_lua"
+path = "examples/dx12/native_lua.rs"
 
 [[example]]
 name = "dx12_lua"

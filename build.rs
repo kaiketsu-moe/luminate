@@ -5,7 +5,23 @@ use std::path::{Path, PathBuf};
 fn main() {
     println!("cargo:rerun-if-changed=scripts");
     println!("cargo:rerun-if-changed=assets");
+    println!("cargo:rerun-if-changed=native");
     println!("cargo:rerun-if-changed=build.rs");
+
+    #[cfg(windows)]
+    {
+        cc::Build::new()
+            .cpp(true)
+            .std("c++17")
+            .file("native/luminate_dx11.cpp")
+            .file("native/luminate_dx12.cpp")
+            .compile("luminate_native");
+
+        println!("cargo:rustc-link-lib=d3d11");
+        println!("cargo:rustc-link-lib=d3d12");
+        println!("cargo:rustc-link-lib=d3dcompiler");
+        println!("cargo:rustc-link-lib=dxgi");
+    }
 
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR not set");
     let dest_path = Path::new(&out_dir).join("embedded_assets.rs");
